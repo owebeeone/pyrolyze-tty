@@ -33,6 +33,11 @@ class TkTerminalWidget(tk.Frame, Viewport):
         self.canvas.bind("<B1-Motion>", lambda e: self.select_at(e.x, e.y))
         self.canvas.bind("<MouseWheel>", lambda e: self.scroll_by(-3 if e.delta > 0 else 3))
         system = self.tk.call("tk", "windowingsystem")
+        self._tracking = self._tracking_timer = None
+        if system == "aqua":
+            from . import _tk_tracking
+            self._tracking = _tk_tracking
+            self._live_command = self.register(self._live_resize).encode()
         if system == "x11":
             self.canvas.bind("<Button-4>", lambda e: self.scroll_by(-3))
             self.canvas.bind("<Button-5>", lambda e: self.scroll_by(3))
@@ -52,8 +57,7 @@ class TkTerminalWidget(tk.Frame, Viewport):
         self.bold.configure(family=family)
         self.cw = self.normal.measure("M")
         self.ch = self.normal.metrics("linespace") + 4
-        if self._pending is not None:
-            self.after_cancel(self._pending)
+        self._cancel_resize()
         self._apply_size(self.winfo_width(), self.winfo_height(), force=True)
 
     def set_theme(self, theme):
@@ -109,17 +113,34 @@ class TkTerminalWidget(tk.Frame, Viewport):
         """Schedule the latest host allocation, in pixels, including padding."""
         if self._attached:
             self._bounds = (width, height)
-            if self.resize_mode is ResizeMode.PAUSE and self._pending is not None:
-                self.after_cancel(self._pending)
-                self._pending = None
+            if self.resize_mode is ResizeMode.PAUSE:
+                self._cancel_resize()
             if self._pending is None:
-                self._pending = self.after(self.resize_mode.delay, self._flush_resize)
+                delay = self.resize_mode.delay
+                self._pending = self.after(delay, self._flush_resize)
+                # Aqua suspends Tk timers while the user holds the window corner.
+                # Whichever loop fires first cancels the other timer.
+                if self._tracking:
+                    self._tracking_timer = self._tracking.schedule(
+                        delay, self.tk.interpaddr(), self._live_command)
+
+    def _cancel_resize(self):
+        if self._pending is not None:
+            self.after_cancel(self._pending)
+            self._pending = None
+        if self._tracking_timer is not None:
+            self._tracking.cancel(self._tracking_timer)
+            self._tracking_timer = None
+
+    def _live_resize(self):
+        self._flush_resize()
+        self.update_idletasks()
 
     def _flush_resize(self):
+        self._cancel_resize()
         self._apply_size(*self._bounds)
 
     def _apply_size(self, width, height, force=False):
-        self._pending = None
         if self.resize_grid(width, height, self._notify_size) or force:
             self.refresh()
 
@@ -162,7 +183,6 @@ class TkTerminalWidget(tk.Frame, Viewport):
     def detach(self):
         if self._attached:
             self._attached = False
-            if self._pending is not None:
-                self.after_cancel(self._pending)
+            self._cancel_resize()
             self.terminal.on_reply(None)
             self.on_input = self.on_resize = self.on_scroll = self.on_copy_available = None

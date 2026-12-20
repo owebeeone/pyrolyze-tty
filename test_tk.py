@@ -43,6 +43,31 @@ def wait(window, grid, condition):
 
 
 class TkTest(unittest.TestCase):
+    @unittest.skipUnless(sys.platform == "darwin", "Aqua tracking loop")
+    def test_tracking_resize(self):
+        with Terminal(cols=80, rows=20) as terminal, view(terminal) as (window, grid):
+            window.update()
+            if grid.tk.call("tk", "windowingsystem") != "aqua":
+                self.skipTest("Aqua only")
+            from pyrolyze_tty import _tk_tracking as tracking
+
+            # Deliver the tracking callback before the normal Tk timer can run.
+            grid.request_resize(48 + 70 * grid.cw, 48 + 17 * grid.ch)
+            first = grid._tracking_timer
+            grid.request_resize(48 + 74 * grid.cw, 48 + 18 * grid.ch)
+            current = grid._tracking_timer
+            self.assertIn(current, tracking._callbacks)
+            self.assertIsNotNone(grid._pending)
+            window.tk.call(grid._live_command)
+            self.assertEqual(terminal.size, (74, 18))
+            self.assertIsNone(grid._pending)
+            self.assertNotIn(current, tracking._callbacks)
+            self.assertNotIn(first, tracking._callbacks)
+            grid.request_resize(640, 380)
+            pending = grid._tracking_timer
+            grid.detach()
+            self.assertNotIn(pending, tracking._callbacks)
+
     @unittest.skipIf(UNMAPPED, "requires a mapped surface")
     def test_terminal_menu(self):
         from unittest.mock import patch
