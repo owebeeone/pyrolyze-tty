@@ -1,5 +1,5 @@
 """Qt 6 terminal widget backed by Ghostty."""
-from pyghostty import Terminal
+from ghostty import Terminal
 
 from .widget import TerminalWidget
 

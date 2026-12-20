@@ -2,6 +2,7 @@ import unittest
 
 from demo import STREAM
 from PySide6.QtWidgets import QApplication
+from PySide6.QtGui import QColor
 from pyrolyze_tty.widget import Grid, Terminal
 
 
@@ -42,8 +43,13 @@ class RenderTest(unittest.TestCase):
     def check_capture(self, grid):
         self.assertEqual(self.cell_colors(grid, 1, 5), {"#cc6666"})
         self.assertIn("#70e1c0", self.cell_colors(grid, 12, 11))
-        self.assertIn("#b9ca4a", self.cell_colors(grid, 3, 9))
-        self.assertIn("#ffae5f", self.cell_colors(grid, 7, 9))
+        # Antialiased glyphs can have no fully opaque pixel on Linux.
+        for column, expected in [(3, "#b9ca4a"), (7, "#ffae5f")]:
+            target = QColor(expected).getRgb()
+            colors = self.cell_colors(grid, column, 9)
+            distance = min(max(abs(a - b) for a, b in zip(QColor(c).getRgb(), target))
+                           for c in colors)
+            self.assertLessEqual(distance, 24, expected)
 
 
 if __name__ == "__main__":

@@ -1,8 +1,8 @@
 """Paint Ghostty's active grid with Qt. Input and mutations stay outside paintEvent."""
 import sys
 
-from pyghostty import Terminal
-from pyghostty._ffi import check, ffi, lib
+from ghostty import Terminal
+from ghostty._ffi import check, ffi, lib
 from PySide6.QtGui import QColor, QFontDatabase, QFontMetrics, QPainter
 from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import QWidget
