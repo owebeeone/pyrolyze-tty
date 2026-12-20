@@ -55,7 +55,7 @@ class TkTest(unittest.TestCase):
             for index, mode in enumerate(ResizeMode, end - 2):
                 menu.invoke(index)
                 self.assertIs(grid.resize_mode, mode)
-            if end != 8:
+            if end != 11:
                 self.skipTest("No alternate monospace font")
             if grid.event_info("<<ContextMenu>>"):
                 with patch.object(menu, "tk_popup") as popup:
@@ -82,10 +82,31 @@ class TkTest(unittest.TestCase):
             window.tk.call(bar["command"], "moveto", 0)
             self.assertEqual(grid.scroll_state.offset, 0)
             self.assertFalse(grid.canvas.find_withtag("cursor"))
+            menu = grid.popup.widget
+            window.tk.call(menu["postcommand"])
+            self.assertEqual(menu.entrycget(0, "state"), "disabled")
+            self.assertEqual(menu.entrycget(1, "state"), "normal")
             grid.select_at(0, 0, start=True)
             grid.select_at(6 * grid.cw, 0)
             self.assertTrue(grid.canvas.find_withtag("selection"))
-            menu = grid.popup.widget
+            end = menu.index("end")
+            for index, color in ((end - 4, "#101620"), (end - 5, "#fafafa")):
+                menu.invoke(index)
+                wait(window, grid, lambda: grid.canvas.cget("background") == color)
+                self.assertEqual(grid.selected_text(), "history")
+                self.assertEqual(grid.scroll_state.offset, 0)
+            if not UNMAPPED:
+                window.focus_force()
+                window.update()
+                with patch.object(menu, "tk_popup") as popup:
+                    trigger = grid.event_info("<<ContextMenu>>") or ("<Button-3>",)
+                    grid.event_generate(trigger[0], x=5, y=5)
+                    popup.assert_called_once()
+                window.update()
+                self.assertIs(window.focus_get(), grid.canvas)
+                self.assertEqual(grid.selected_text(), "history")
+            window.tk.call(menu["postcommand"])
+            self.assertEqual(menu.entrycget(0, "state"), "normal")
             with patch.object(grid, "clipboard_clear"), patch.object(grid, "clipboard_append") as put:
                 menu.invoke(0)
                 put.assert_called_once_with("history")
@@ -99,9 +120,45 @@ class TkTest(unittest.TestCase):
             sent = []
             grid.on_input = sent.append
             with patch.object(grid, "clipboard_get", return_value="abc"):
+                window.focus_set()
                 menu.invoke(1)
+            if not UNMAPPED:
+                window.update()
+                self.assertIs(window.focus_get(), grid.canvas)
+                grid.canvas.event_generate("<KeyPress-x>")
+                self.assertEqual(sent.pop(), b"x")
             self.assertEqual(sent, [b"abc"])
             self.assertEqual(bar.get()[1], 1)
+            window.tk.call(menu["postcommand"])
+            self.assertEqual(menu.entrycget(0, "state"), "disabled")
+
+    @unittest.skipIf(UNMAPPED, "needs a mapped canvas")
+    def test_word_drag_focus(self):
+        with Terminal(cols=50, rows=13) as terminal, view(terminal) as (window, grid):
+            grid.feed(b"one two three")
+            canvas = grid.canvas
+            wait(window, grid, canvas.winfo_ismapped)
+            window.focus_force()
+            window.update()
+            for event in ("<ButtonPress-1>", "<ButtonRelease-1>", "<ButtonPress-1>"):
+                canvas.event_generate(event, x=5 * grid.cw + 1, y=1)
+            window.update()
+            self.assertIs(window.focus_get(), canvas)
+            self.assertEqual(grid.selected_text(), "two")
+            for x, text in ((10, "two three"), (1, "one two")):
+                canvas.event_generate("<B1-Motion>", x=x * grid.cw + 1, y=1)
+                self.assertEqual(grid.selected_text(), text)
+            canvas.event_generate("<ButtonRelease-1>", x=grid.cw + 1, y=1)
+            grid.feed(b"!" + b"\r\nmore" * 25)
+            self.assertTrue(grid.can_copy)
+            self.assertEqual(grid.selected_text(), "one two")
+            allocate(window, grid, 40, 10)
+            wait(window, grid, lambda: terminal.size == (40, 10))
+            grid.scroll_to(0)
+            self.assertTrue(canvas.find_withtag("selection"))
+            self.assertEqual(grid.selected_text(), "one two")
+            grid.feed(b"\x1b[3J")
+            self.assertFalse(grid.can_copy)
 
     def test_canvas(self):
         with Terminal(cols=50, rows=13) as terminal, view(terminal) as (window, grid):

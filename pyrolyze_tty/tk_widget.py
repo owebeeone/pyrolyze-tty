@@ -3,7 +3,7 @@ import tkinter as tk
 from tkinter import font, messagebox
 
 from .viewport import Viewport, paste_bytes
-from .core import BACKGROUND, DARK, MARGIN, resolve_theme, PADDING, ResizeMode, encode_key, resize, snapshot
+from .core import BACKGROUND, DARK, MARGIN, resolve_theme, PADDING, ResizeMode, encode_key, snapshot
 
 
 class TkTerminalWidget(tk.Frame, Viewport):
@@ -29,6 +29,7 @@ class TkTerminalWidget(tk.Frame, Viewport):
         self.canvas = tk.Canvas(self, background=BACKGROUND, takefocus=True,
                                 borderwidth=0, highlightthickness=0)
         self.canvas.bind("<Button-1>", self._press)
+        self.canvas.bind("<Double-Button-1>", lambda e: self._press(e, word=True))
         self.canvas.bind("<B1-Motion>", lambda e: self.select_at(e.x, e.y))
         self.canvas.bind("<MouseWheel>", lambda e: self.scroll_by(-3 if e.delta > 0 else 3))
         system = self.tk.call("tk", "windowingsystem")
@@ -61,9 +62,9 @@ class TkTerminalWidget(tk.Frame, Viewport):
         self.canvas.configure(background=self.theme.background)
         self.refresh()
 
-    def _press(self, event):
+    def _press(self, event, word=False):
         self.canvas.focus_set()
-        self.select_at(event.x, event.y, start=True)
+        self.select_at(event.x, event.y, start=True, word=word)
 
     def _page(self, direction):
         self.scroll_by(direction * self.terminal.size[1])
@@ -119,18 +120,12 @@ class TkTerminalWidget(tk.Frame, Viewport):
 
     def _apply_size(self, width, height, force=False):
         self._pending = None
-        if resize(self.terminal, width, height, self.cw, self.ch, self._notify_size) or force:
+        if self.resize_grid(width, height, self._notify_size) or force:
             self.refresh()
 
     def _notify_size(self, cols, rows):
-        self.anchor = self.extent = None
         if self.on_resize:
             self.on_resize(cols, rows)
-
-    def feed(self, data):
-        self.anchor = self.extent = None
-        self.terminal.feed(data)
-        self.refresh()
 
     def refresh(self):
         cols, rows = self.terminal.size
@@ -170,4 +165,4 @@ class TkTerminalWidget(tk.Frame, Viewport):
             if self._pending is not None:
                 self.after_cancel(self._pending)
             self.terminal.on_reply(None)
-            self.on_input = self.on_resize = self.on_scroll = None
+            self.on_input = self.on_resize = self.on_scroll = self.on_copy_available = None

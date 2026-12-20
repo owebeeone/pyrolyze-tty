@@ -3,7 +3,7 @@
 from tkinter import font
 
 from pyrolyze.unified.context_keys import UNIFIED_THEME
-from pyrolyze.api import app_context_override, keyed, pyrolyze, use_memo, use_mount, mount
+from pyrolyze.api import app_context_override, use_state, keyed, pyrolyze, use_memo, use_mount, mount
 from pyrolyze_tk.generated_library import TkinterUiLibrary as Tk
 
 from .theme import bind_theme
@@ -18,8 +18,8 @@ def radio_item(menu, group, label, value, select):
 
 
 @pyrolyze
-def command(menu, label, invoke):
-    use_mount(lambda: menu.command(label, invoke))
+def command(menu, label, invoke, enabled=None):
+    use_mount(lambda: menu.command(label, invoke, enabled))
 
 
 @pyrolyze
@@ -28,13 +28,16 @@ def separator(menu):
 
 
 @pyrolyze
-def terminal_menu(menu, families, surface):
+def terminal_menu(menu, families, surface, choose_theme):
     use_mount(menu.mount)
-    command(menu, "Copy", surface.copy)
+    command(menu, "Copy", surface.copy, enabled=lambda: surface.grid.can_copy)
     command(menu, "Paste", surface.paste)
     separator(menu)
     for family in keyed(families, key=lambda name: name):
         radio_item(menu, "font", family, family, surface.set_font)
+    separator(menu)
+    radio_item(menu, "theme", "Light", "light", choose_theme)
+    radio_item(menu, "theme", "Dark", "dark", choose_theme)
     separator(menu)
     for mode in keyed(tuple(ResizeMode), key=lambda item: item.name):
         radio_item(menu, "resize", mode.label, mode.name, surface.set_mode)
@@ -42,18 +45,19 @@ def terminal_menu(menu, families, surface):
 
 @pyrolyze
 def shell_window(surface):
-    with app_context_override[UNIFIED_THEME](surface.theme):
-        terminal_view(surface)
+    theme, choose_theme = use_state(surface.theme)
+    with app_context_override[UNIFIED_THEME](theme):
+        terminal_view(surface, choose_theme)
 
 
 @pyrolyze
-def terminal_view(surface):
+def terminal_view(surface, choose_theme):
     bind_theme(surface)
     window = surface.window
     families = use_memo(lambda: available_fonts(window), deps=(window,))
-    menu = use_memo(lambda: Popup(window, font=families[0], resize=ResizeMode.PAUSE.name),
+    menu = use_memo(lambda: Popup(window, font=families[0], theme=surface.theme, resize=ResizeMode.PAUSE.name),
                     deps=(window, families))
-    terminal_menu(menu, families, surface)
+    terminal_menu(menu, families, surface, choose_theme)
     with Tk.CTtkFrame():
         with mount(Tk.mounts.pack(side="right", fill="y")):
             Tk.CTtkScrollbar(orient="vertical", command=surface.scroll, on_mount=surface.mount_bar)
@@ -77,7 +81,7 @@ class TerminalSurface:
     def attach(self, frame, menu):
         self.grid = TkTerminalWidget(frame, self.terminal)
         self.grid.pack(fill="both", expand=True)
-        menu.bind(self.grid, self.grid.canvas)
+        menu.bind(self.grid.canvas, self.grid)
         self.grid.popup = menu
         self.grid.on_scroll = self.sync_bar
         self.grid.set_theme(self.theme)
@@ -102,12 +106,14 @@ class TerminalSurface:
         self.theme = theme
         if hasattr(self, "grid"):
             self.grid.set_theme(theme)
+            self.grid.popup.groups["theme"].set(theme)
 
     def copy(self):
         self.grid.copy()
 
     def paste(self):
         self.grid.paste()
+        self.grid.canvas.focus_set()
 
     def set_font(self, family):
         self.grid.set_font_family(family)

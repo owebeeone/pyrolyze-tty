@@ -7,7 +7,7 @@ from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import QApplication, QMessageBox, QWidget
 
 from .viewport import Viewport, paste_bytes
-from .core import BACKGROUND, DARK, MARGIN, resolve_theme, PADDING, ResizeMode, encode_key, resize, snapshot
+from .core import BACKGROUND, DARK, MARGIN, resolve_theme, PADDING, ResizeMode, encode_key, snapshot
 
 
 def default_font():
@@ -61,8 +61,7 @@ class Grid(QWidget, Viewport):
         self.apply_size()
 
     def apply_size(self):
-        if resize(self.terminal, self.width(), self.height(), self.cw, self.ch, self.grid_resized):
-            self.anchor = self.extent = None
+        if self.resize_grid(self.width(), self.height(), self.grid_resized):
             self.refresh()
 
     def grid_resized(self, cols, rows):
@@ -113,10 +112,17 @@ class TerminalWidget(Grid):
         self.padding_color = QColor(self.theme.margin)
         self.refresh()
 
+    def mouseDoubleClickEvent(self, event):
+        self._press(event, word=True)
+
     def mousePressEvent(self, event):
+        self._press(event)
+
+    def _press(self, event, word=False):
         if event.button() == Qt.MouseButton.LeftButton:
+            self.setFocus(Qt.FocusReason.MouseFocusReason)
             point = event.position().toPoint()
-            self.select_at(point.x() - self.padding, point.y() - self.padding, start=True)
+            self.select_at(point.x() - self.padding, point.y() - self.padding, start=True, word=word)
 
     def mouseMoveEvent(self, event):
         if event.buttons() & Qt.MouseButton.LeftButton:
@@ -149,12 +155,6 @@ class TerminalWidget(Grid):
         # CFFI expects a void callback, whereas Signal.emit returns a bool.
         self.input_bytes.emit(data)
 
-    def feed(self, data: bytes):
-        """Apply output bytes on the Qt GUI thread."""
-        self.anchor = self.extent = None
-        self.terminal.feed(data)
-        self.refresh()
-
     def resizeEvent(self, event):
         # Read the latest bounds on each tick, even during continuous drags.
         if self.resize_mode is ResizeMode.PAUSE or not self._resize_timer.isActive():
@@ -165,7 +165,7 @@ class TerminalWidget(Grid):
 
     def detach(self):
         """Stop pending callbacks before closing the caller-owned terminal."""
-        self.on_scroll = None
+        self.on_scroll = self.on_copy_available = None
         self._resize_timer.stop()
         self.terminal.on_reply(None)
 

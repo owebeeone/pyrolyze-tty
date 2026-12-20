@@ -30,6 +30,11 @@ def palette():
 
 
 PALETTE = palette()
+# Standard and bright ANSI foregrounds on the light terminal background.
+LIGHT_ANSI = (
+    "#101620", "#941f2c", "#14572e", "#694600", "#153f95", "#71266f", "#075361", "#374151",
+    "#505d6a", "#b01936", "#00633b", "#7c5200", "#0059bd", "#95148a", "#00616b", "#525867",
+)
 BACKGROUND = "#101620"
 FOREGROUND = "#e7edf5"
 CURSOR = "#70e1c0"
@@ -75,7 +80,13 @@ def snapshot(terminal, theme=DARK):
             check(lib.ghostty_grid_ref_graphemes(ref, buf, len(buf), length), "graphemes")
             text = "".join(chr(buf[i]) for i in range(length[0]))
             check(lib.ghostty_grid_ref_style(ref, style), "style")
-            fg = color(style.fg_color, theme.foreground)
+            # Preserve explicit color pairs, extended indexes and true color.
+            if (theme == LIGHT and style.bg_color.tag == lib.GHOSTTY_STYLE_COLOR_NONE
+                    and style.fg_color.tag == lib.GHOSTTY_STYLE_COLOR_PALETTE
+                    and style.fg_color.value.palette < len(LIGHT_ANSI)):
+                fg = LIGHT_ANSI[style.fg_color.value.palette]
+            else:
+                fg = color(style.fg_color, theme.foreground)
             bg = color(style.bg_color, theme.background)
             if style.flags & lib.GHOSTTY_STYLE_FLAG_INVERSE:
                 fg, bg = bg, fg
@@ -83,16 +94,6 @@ def snapshot(terminal, theme=DARK):
                 cells.append((x, y, text, fg, bg, bool(style.flags & lib.GHOSTTY_STYLE_FLAG_BOLD)))
     cursor = terminal.cursor if terminal.get("viewport_active", "bool") and terminal.get("cursor_visible", "bool") else None
     return cells, cursor
-
-
-def resize(terminal, width, height, cw, ch, notify):
-    cols = max(1, (width - 2 * PADDING) // cw)
-    rows = max(1, (height - 2 * PADDING) // ch)
-    if (cols, rows) == terminal.size:
-        return False
-    terminal.resize(cols, rows, cw, ch)
-    notify(cols, rows)
-    return True
 
 
 _ARROWS = {"Up": "A", "Down": "B", "Right": "C", "Left": "D"}

@@ -2,10 +2,11 @@
 """PyRolyze components for the Qt terminal and its per-window popup."""
 from functools import partial
 from pyrolyze.unified.context_keys import UNIFIED_THEME
-from pyrolyze.api import app_context_override, keyed, mount, pyrolyze
+from pyrolyze.api import app_context_override, use_app_context, use_state, keyed, mount, pyrolyze
 from pyrolyze_qt6.generated_library import PySide6UiLibrary as Qt
 from PySide6.QtCore import QMargins, QSignalBlocker, Qt as NativeQt
 from PySide6.QtGui import QActionGroup, QFontDatabase
+from PySide6.QtWidgets import QVBoxLayout
 
 from .theme import bind_theme
 from .core import ResizeMode, font_choices
@@ -13,17 +14,23 @@ from .widget import TerminalWidget, default_font
 
 
 @pyrolyze
-def terminal_menu(surface):
+def terminal_menu(surface, choose_theme):
+    theme = use_app_context(UNIFIED_THEME)
     families = font_choices(default_font().family(), QFontDatabase.families())
     with Qt.CQAction("Terminal", objectName="terminalAction"):
-        with Qt.CQMenu("Terminal", on_mount=surface.mount_menu):
+        with Qt.CQMenu("Terminal", on_mount=surface.mount_menu, on_aboutToShow=surface.prepare_menu):
             with mount(Qt.mounts.action):
-                Qt.CQAction("Copy", on_triggered=surface.copy)
+                Qt.CQAction("Copy", enabled=False, on_mount=surface.mount_copy, on_triggered=surface.copy)
                 Qt.CQAction("Paste", on_triggered=surface.paste)
                 Qt.CQAction("", separator=True)
                 for family in keyed(families, key=lambda name: name):
                     Qt.CQAction(family, checkable=True, checked=family == families[0],
                                  on_triggered=partial(surface.set_font, family))
+                Qt.CQAction("", separator=True)
+                Qt.CQAction("Light", checkable=True, checked=theme == "light",
+                             on_triggered=partial(choose_theme, "light"))
+                Qt.CQAction("Dark", checkable=True, checked=theme == "dark",
+                             on_triggered=partial(choose_theme, "dark"))
                 Qt.CQAction("", separator=True)
                 for mode in keyed(tuple(ResizeMode), key=lambda item: item.name):
                     Qt.CQAction(mode.label, checkable=True, checked=mode == ResizeMode.PAUSE,
@@ -32,21 +39,23 @@ def terminal_menu(surface):
 
 @pyrolyze
 def shell_window(surface):
-    with app_context_override[UNIFIED_THEME](surface.theme):
-        terminal_view(surface)
+    theme, choose_theme = use_state(surface.theme)
+    with app_context_override[UNIFIED_THEME](theme):
+        terminal_view(surface, choose_theme)
 
 
 @pyrolyze
-def terminal_view(surface):
+def terminal_view(surface, choose_theme):
     bind_theme(surface)
     with Qt.CQMainWindow(windowTitle="PyRolyze TTY", minimumWidth=360, minimumHeight=180):
         with Qt.CQWidget(objectName="terminalHost"):
-            with Qt.CQHBoxLayout(contentsMargins=QMargins(), spacing=0, on_mount=surface.attach,
-                                  on_unmount=surface.detach):
+            with Qt.CQHBoxLayout(contentsMargins=QMargins(), spacing=0):
+                Qt.CQWidget(objectName="terminalSurface", on_mount=surface.attach,
+                            on_unmount=surface.detach)
                 Qt.CQScrollBar(orientation=NativeQt.Orientation.Vertical, objectName="terminalScroll",
                                 on_mount=surface.mount_bar, on_valueChanged=surface.scroll)
         with mount(Qt.mounts.action):
-            terminal_menu(surface)
+            terminal_menu(surface, choose_theme)
 
 
 class TerminalSurface:
@@ -54,16 +63,20 @@ class TerminalSurface:
         self.theme = theme
         self.terminal = terminal
 
-    def attach(self, layout):
+    def attach(self, container):
+        # Only PyRolyze children belong in the reconciled horizontal layout.
+        layout = QVBoxLayout(container)
+        layout.setContentsMargins(0, 0, 0, 0)
         self.grid = TerminalWidget(self.terminal)
-        layout.insertWidget(0, self.grid, 1)
-        self.grid.on_scroll = self.sync_bar
+        layout.addWidget(self.grid)
         self.grid.set_theme(self.theme)
         self.grid.setContextMenuPolicy(NativeQt.ContextMenuPolicy.CustomContextMenu)
         self.grid.customContextMenuRequested.connect(self.popup)
 
     def mount_bar(self, bar):
         self.bar = bar
+        self.grid.on_scroll = self.sync_bar
+        self.sync_bar(self.grid.scroll_state)
 
     def sync_bar(self, state):
         with QSignalBlocker(self.bar):
@@ -74,7 +87,7 @@ class TerminalSurface:
     def scroll(self, row):
         self.grid.scroll_to(row)
 
-    def detach(self, layout):
+    def detach(self, container):
         self.grid.detach()
 
     def mount_menu(self, menu):
@@ -86,7 +99,15 @@ class TerminalSurface:
             else:
                 group.addAction(action)
 
+    def mount_copy(self, action):
+        self.copy_action = action
+
+    def prepare_menu(self):
+        self.copy_action.setEnabled(self.grid.can_copy)
+
     def popup(self, pos):
+        self.grid.window().activateWindow()
+        self.grid.setFocus(NativeQt.FocusReason.MouseFocusReason)
         self.menu.popup(self.grid.mapToGlobal(pos))
 
     def set_theme(self, theme):
@@ -99,6 +120,7 @@ class TerminalSurface:
 
     def paste(self):
         self.grid.paste()
+        self.grid.setFocus()
 
     def set_font(self, family):
         self.grid.set_font_family(family)

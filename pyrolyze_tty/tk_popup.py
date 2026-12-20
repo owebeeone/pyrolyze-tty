@@ -16,28 +16,38 @@ class Popup:
     def mount(self):
         node = self.engine.mount(UIElement("Menu", {"master": self.window, "tearoff": False}))
         self.widget = node.widget
+        self.conditions = {}
+        self.widget.configure(postcommand=self.prepare)
         return lambda: self.engine.unmount(node)
 
     def radio(self, group, label, value, select):
         self.widget.add_radiobutton(label=label, value=value, variable=self.groups[group],
                                     command=lambda: select(value))
 
-    def command(self, label, invoke):
-        self.widget.add_command(label=label, command=invoke)
+    def command(self, label, invoke, enabled):
+        self.widget.add_command(label=label, command=invoke, state="disabled" if enabled else "normal")
+        if enabled:
+            self.conditions[self.widget.index("end")] = enabled
+
+    def prepare(self):
+        for index, enabled in self.conditions.items():
+            self.widget.entryconfigure(index, state="normal" if enabled() else "disabled")
 
     def separator(self):
         self.widget.add_separator()
 
     def popup(self, event):
+        self.focus_target.focus_force()
         self.widget.tk_popup(event.x_root, event.y_root)
         return "break"
 
-    def bind(self, *surfaces):
+    def bind(self, focus_target, *surfaces):
+        self.focus_target = focus_target
         aqua = self.window.tk.call("tk", "windowingsystem") == "aqua"
         trigger = "<<ContextMenu>>" if self.window.event_info("<<ContextMenu>>") else (
             "<Button-2>" if aqua else "<Button-3>"
         )
-        for surface in surfaces:
+        for surface in (focus_target, *surfaces):
             surface.bind(trigger, self.popup)
             if aqua:
                 surface.bind("<Control-Button-1>", self.popup)

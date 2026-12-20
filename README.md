@@ -61,11 +61,19 @@ window has its own setting.
 
 ## Selection and history
 
-Drag across cells to select. Right-click for Copy and Paste, or use
+Clicking to select gives the terminal keyboard focus. Drag across cells
+or double-click a word and drag in either direction to select whole words.
+Copy is enabled when the selection contains copyable text. Read
+`widget.can_copy` for the initial state and assign a function to
+`widget.on_copy_available` to receive a boolean when it changes.
+
+Right-click for Copy and Paste, or use
 Command+C/V on macOS and Ctrl+Shift+C/V elsewhere. Ctrl+C still sends
 an interrupt. Ghostty encodes bracketed paste when requested by the
 foreground program. The demo asks before pasting potentially executable
-text such as multiple lines. New output and grid resizing clear selection.
+text such as multiple lines. Scrolling, new output and resizing preserve selected
+text while it remains in the buffer. Typing, pasting, switching screens,
+overwriting the selection or evicting it from history clears it.
 
 Scroll with the wheel, the vertical scrollbar or Shift+Page Up/Down.
 Typing or pasting returns to live output. The terminal keeps its own history.
@@ -75,9 +83,12 @@ updates and call `widget.scroll_to(row)` or `widget.scroll_by(delta)`.
 
 ## PyRolyze themes
 
-Both demo sessions accept `theme="light"`, `theme="dark"` (default), or
+Right-click and choose Light or Dark to switch just that terminal. The shell,
+selection and scroll position stay in place. Both demo sessions accept `theme="light"`, `theme="dark"` (default), or
 a `TerminalTheme` with background, foreground, cursor, margin and selection
-colors. Explicit ANSI colors come from Ghostty. In a PyRolyze component
+colors. Light mode uses darker versions of the 16 ANSI foreground colors on
+the default background. Explicit foreground/background pairs, extended
+palette entries and RGB values keep their original colors. In a PyRolyze component
 under a `UNIFIED_THEME` override, call `bind_theme(widget)` from
 `pyrolyze_tty.theme` to follow changes. Native hosts can call
 `widget.set_theme(theme)` directly.

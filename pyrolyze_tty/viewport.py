@@ -4,6 +4,8 @@ from typing import NamedTuple
 from ghostty._ffi import check, ffi, lib, union_fn
 from ghostty.core import init_sized, read_bytes
 
+from .core import PADDING
+
 # Follow the binding's GhosttyPointS convention. ABI-mode CFFI cannot pass
 # the native union by value. The ROW variant occupies the first size_t.
 ffi.cdef("typedef struct { GhosttyTerminalScrollViewportTag tag; "
@@ -14,6 +16,28 @@ if (ffi.sizeof("size_t") != 8 or ffi.sizeof("TtyViewportRow") != ffi.sizeof(_nat
         or ffi.offsetof("TtyViewportRow", "row") != ffi.offsetof(_native, "value")):
     raise RuntimeError("Unsupported libghostty viewport ABI")
 _scroll = union_fn("ghostty_terminal_scroll_viewport", "GhosttyResult(*)(GhosttyTerminal, TtyViewportRow)")
+
+
+_track = union_fn("ghostty_terminal_grid_ref_track",
+                  "GhosttyResult(*)(GhosttyTerminal, GhosttyPointS, GhosttyTrackedGridRef*)")
+
+
+def _track_cell(terminal, cell):
+    point = ffi.new("GhosttyPointS *")
+    point.tag = lib.GHOSTTY_POINT_TAG_SCREEN
+    point.value.y, point.value.x = cell
+    ref = ffi.new("GhosttyTrackedGridRef *")
+    check(_track(terminal._t[0], point[0], ref), "track selection")
+    return ref[0]
+
+
+def _position(ref):
+    point = ffi.new("GhosttyPointCoordinate *")
+    result = lib.ghostty_tracked_grid_ref_point(ref, lib.GHOSTTY_POINT_TAG_SCREEN, point)
+    if result == lib.GHOSTTY_NO_VALUE:
+        return None
+    check(result, "locate selection")
+    return point.y, point.x
 
 
 class ScrollState(NamedTuple):
@@ -40,9 +64,92 @@ def paste_bytes(terminal, text, confirm):
 class Viewport:
     """Mixin for a widget with a terminal, cell metrics and refresh()."""
 
-    anchor = None
+    _selection_anchor = None
     extent = None
     on_scroll = None
+    on_copy_available = None
+    can_copy = False
+    _word_anchor = None
+
+    def clear_selection(self):
+        self._selection_anchor = self.extent = self._word_anchor = None
+        self._update_copy()
+
+    def _update_copy(self):
+        available = bool(self.selected_text())
+        if self.can_copy != available:
+            self.can_copy = available
+            if self.on_copy_available:
+                self.on_copy_available(available)
+
+    def _mutate(self, operation, *args):
+        """Track selection endpoints through one Ghostty write or reflow."""
+        if self._selection_anchor is None:
+            operation(*args)
+            return
+        before = self.selected_text()
+        screen = self.terminal.get("active_screen", "GhosttyTerminalScreen")
+        # Word dragging also needs the bounds of the original word when
+        # reversing direction. Borrow no native handles across GUI events.
+        points = (self._selection_anchor, self.extent, *(self._word_anchor or ()))
+        refs = {}
+        try:
+            for cell in points:
+                if cell is not None and cell not in refs:
+                    refs[cell] = _track_cell(self.terminal, cell)
+            operation(*args)
+            if screen != self.terminal.get("active_screen", "GhosttyTerminalScreen"):
+                self.clear_selection()
+                return
+            moved = {cell: _position(ref) for cell, ref in refs.items()}
+        finally:
+            for ref in refs.values():
+                lib.ghostty_tracked_grid_ref_free(ref)
+
+        if None in moved.values():
+            self.clear_selection()
+            return
+        self._selection_anchor = moved[self._selection_anchor]
+        self.extent = moved.get(self.extent)
+        if self._word_anchor:
+            first, last = self._word_anchor
+            self._word_anchor = moved[first], moved[last]
+        if self.selected_text() != before:
+            self.clear_selection()
+
+    def resize_grid(self, width, height, notify):
+        cols = max(1, (width - 2 * PADDING) // self.cw)
+        rows = max(1, (height - 2 * PADDING) // self.ch)
+        if (cols, rows) == self.terminal.size:
+            return False
+        self._mutate(self.terminal.resize, cols, rows, self.cw, self.ch)
+        notify(cols, rows)
+        return True
+
+    def feed(self, data: bytes):
+        """Apply output bytes on the GUI thread, then redraw the viewport."""
+        self._mutate(self.terminal.feed, data)
+        self.refresh()
+
+    def _word_at(self, point):
+        row, col = point
+        options = init_sized("GhosttyTerminalSelectWordOptions")
+        options.ref = self.terminal.ref(col, row, "screen")[0]
+        word = init_sized("GhosttySelection")
+        native = self.terminal._t[0]
+        result = lib.ghostty_terminal_select_word(native, options, word)
+        if result == lib.GHOSTTY_NO_VALUE:
+            return point, point
+        check(result, "select word")
+
+        def position(field):
+            ref = ffi.addressof(word[0], field)
+            pos = ffi.new("GhosttyPointCoordinate *")
+            check(lib.ghostty_terminal_point_from_grid_ref(
+                native, ref, lib.GHOSTTY_POINT_TAG_SCREEN, pos), "word position")
+            return pos.y, pos.x
+
+        return position("start"), position("end")
 
     @property
     def scroll_state(self):
@@ -64,32 +171,38 @@ class Viewport:
 
     def follow_input(self):
         state = self.scroll_state
-        had_selection = self.anchor is not None
-        self.anchor = self.extent = None
+        had_selection = self._selection_anchor is not None
+        self.clear_selection()
         if state.offset != state.bottom:
             self.scroll_to(state.bottom)
         elif had_selection:
             self.refresh()
 
-    def select_at(self, x, y, *, start=False):
+    def select_at(self, x, y, *, start=False, word=False):
         cols, rows = self.terminal.size
-        if not start and self.anchor is None:
+        if not start and self._selection_anchor is None:
             return
         col = min(cols - 1, max(0, x // self.cw))
         row = min(rows - 1, max(0, y // self.ch))
         point = (row + self.scroll_state.offset, col)
         if start:
-            self.anchor, self.extent = point, None
+            self._word_anchor = self._word_at(point) if word else None
+            bounds = self._word_anchor or (point, None)
+        elif self._word_anchor:
+            first, last = self._word_anchor
+            left, right = self._word_at(point)
+            bounds = min(first, left), max(last, right)
         else:
-            if self.extent == point:
-                return
-            self.extent = point
-        self.refresh_selection()
+            bounds = self._selection_anchor, point
+        if bounds != (self._selection_anchor, self.extent):
+            self._selection_anchor, self.extent = bounds
+            self.refresh_selection()
+            self._update_copy()
 
     def selection(self):
-        if self.anchor is None or self.extent is None:
+        if self._selection_anchor is None or self.extent is None:
             return ()
-        return sorted((self.anchor, self.extent))
+        return sorted((self._selection_anchor, self.extent))
 
     def selected_text(self):
         selection = self.selection()

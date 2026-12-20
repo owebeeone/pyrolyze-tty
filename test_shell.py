@@ -45,7 +45,7 @@ class ShellTest(unittest.TestCase):
                 self.assertIs(grid.resize_mode, mode)
                 self.assertTrue(action.isChecked())
                 self.assertTrue(actions[0].isChecked())
-            actions = actions[:-4]
+            actions = actions[:-7]
             if len(actions) < 2:
                 self.skipTest("No alternate monospace font")
             original = grid.font().family()
@@ -72,11 +72,33 @@ class ShellTest(unittest.TestCase):
             bar.setValue(0)
             self.assertIsNone(grid.cursor)
             self.assertEqual(grid.scroll_state.offset, 0)
+            menu = root.widget.actions()[0].menu()
+            actions = menu.actions()
+            menu.aboutToShow.emit()
+            self.assertFalse(actions[0].isEnabled())
+            self.assertTrue(actions[1].isEnabled())
             from PySide6.QtCore import QPoint
             QTest.mousePress(grid, Qt.MouseButton.LeftButton, pos=QPoint(25, 25))
             QTest.mouseMove(grid, QPoint(25 + grid.cw * 6, 25))
             QTest.mouseRelease(grid, Qt.MouseButton.LeftButton, pos=QPoint(25 + grid.cw * 6, 25))
-            actions = root.widget.actions()[0].menu().actions()
+            grid.clearFocus()
+            grid.customContextMenuRequested.emit(grid.rect().center())
+            self.assertTrue(actions[0].isEnabled())
+            self.assertIs(root.widget.focusWidget(), grid)
+            menu.hide()
+            self.assertEqual(grid.selected_text(), "history")
+            light, dark = actions[-6:-4]
+            self.assertTrue(light.isChecked())
+            for action, color in ((dark, "#101620"), (light, "#fafafa")):
+                action.trigger()
+                wait_until(lambda: grid.theme.background == color)
+                self.assertTrue(action.isChecked())
+                self.assertEqual(grid.selected_text(), "history")
+                self.assertEqual(grid.scroll_state.offset, 0)
+                host = root.widget.centralWidget()
+                self.assertEqual(grid.mapTo(host, QPoint(grid.width(), 0)).x(), bar.x())
+                self.assertEqual(bar.geometry().right(), host.rect().right())
+                self.assertIsNone(child.poll())
             with patch("pyrolyze_tty.widget.QApplication") as app:
                 clipboard = app.clipboard.return_value
                 actions[0].trigger()
@@ -84,9 +106,38 @@ class ShellTest(unittest.TestCase):
                 clipboard.text.return_value = "abc"
                 sent = []
                 grid.input_bytes.connect(sent.append)
+                grid.clearFocus()
                 actions[1].trigger()
+                self.assertIs(root.widget.focusWidget(), grid)
                 self.assertEqual(sent, [b"\x1b[200~abc\x1b[201~"])
                 self.assertEqual(bar.value(), bar.maximum())
+                menu.aboutToShow.emit()
+                self.assertFalse(actions[0].isEnabled())
+
+    def test_word_drag_focus(self):
+        from PySide6.QtCore import QPoint
+        with session() as (root, grid, child):
+            wait_until(lambda: grid.terminal.text().strip())
+            grid.feed(b"\x1b[3J\x1b[2J\x1b[Hone two three")
+            root.widget.activateWindow()
+            grid.clearFocus()
+            QTest.mouseDClick(grid, Qt.MouseButton.LeftButton, pos=QPoint(25 + 5 * grid.cw, 25))
+            self.assertTrue(grid.hasFocus())
+            self.assertEqual(grid.selected_text(), "two")
+            for x, text in ((10, "two three"), (1, "one two")):
+                QTest.mouseMove(grid, QPoint(25 + x * grid.cw, 25))
+                self.assertEqual(grid.selected_text(), text)
+            QTest.mouseRelease(grid, Qt.MouseButton.LeftButton, pos=QPoint(25 + grid.cw, 25))
+            grid.feed(b"!" + b"\r\nmore" * 25)
+            self.assertTrue(grid.can_copy)
+            self.assertEqual(grid.selected_text(), "one two")
+            root.widget.resize(root.widget.width() - 6 * grid.cw, root.widget.height() - 2 * grid.ch)
+            wait_until(lambda: grid.terminal.size == (74, 16))
+            grid.scroll_to(0)
+            self.assertTrue(grid.spans)
+            self.assertEqual(grid.selected_text(), "one two")
+            grid.feed(b"\x1b[3J")
+            self.assertFalse(grid.can_copy)
 
     def test_widget_reply(self):
         app = QApplication.instance() or QApplication([])
@@ -220,8 +271,17 @@ class ShellTest(unittest.TestCase):
                 wait_until(lambda: ">" in grid.terminal.text())
                 enter(grid, "set /a 7*6" if shell == "cmd" else "7*6")
                 wait_until(lambda: "42" in grid.terminal.text().splitlines())
+                menu = root.widget.actions()[0].menu()
+                next(action for action in menu.actions() if action.text() == "Light").trigger()
+                wait_until(lambda: grid.theme.background == "#fafafa")
                 root.widget.resize(root.widget.width() - grid.width() + 48 + grid.cw * 96, 48 + grid.ch * 25)
                 wait_until(lambda: grid.terminal.size == (96, 25))
+                image = grid.grab().toImage()
+                scale = image.devicePixelRatio()
+                x = round((24 + 95 * grid.cw + 1) * scale)
+                y = round((24 + 24 * grid.ch + 1) * scale)
+                self.assertEqual(image.pixelColor(x, y).name(), grid.theme.background)
+                self.assertEqual(image.pixelColor(image.width() - 2, y).name(), grid.theme.margin)
                 if shell == "powershell":
                     grid.input_bytes.emit("Write-Output ('café' + [char]9731)\r".encode())
                     wait_until(lambda: "café☃" in grid.terminal.text().splitlines())

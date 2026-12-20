@@ -18,7 +18,16 @@ The interactive launchers mount a shell window and connect the transport.
 In `pyrolyze_tty/shell_ui.py` and `pyrolyze_tty/tk_ui.py`, the window
 component owns the terminal surface through mount and unmount callbacks.
 Each window declares its own font and resize choices in `terminal_menu`.
-The choices stay fixed for the lifetime of that window.
+Font, theme and resize choices are local to that window. Both hosts use
+PyRolyze scrollbars outside the grid and the unified theme context.
+The Qt grid lives inside a declared container so layout reconciliation
+keeps the scrollbar on the right when the theme changes.
+
+Selection endpoints use screen coordinates. During each write or resize
+the viewport tracks the endpoints through Ghostty, including the original
+word bounds for double-click dragging. It releases native references before
+the next event. A selection survives reflow and output if its text is still
+present. Input, screen switches, eviction and overwrites clear it.
 
 Qt exposes menus and actions directly. Tk has a menu widget but its radio
 entries are commands on that widget. The PyRolyze radio and separator
@@ -63,13 +72,11 @@ on macOS. The Tk-only install had no PySide6. The combined install also
 ran the Tk shell command without importing Qt. The existing Qt suite
 passed on macOS, Raspberry Pi Linux, Windows and WSL.
 
-- All five Tk checks passed together on macOS and the Pi.
-- Windows SSH session zero ran four Tk checks with explicit host sizes,
-  including native Vim and shutdown under load. A basic Tk window without
-  PyRolyze also stayed unmapped. Run on an interactive Windows desktop to
-  verify OS key events, focus and native window resizing.
-- The WSLg checks passed across separate runs. Grouped runs lost their X
-  connection. WSLg logged Weston terminating with signal 11 and restarting.
-  The cause is unresolved. This blocks claiming reliable WSLg operation.
-  Recheck on an isolated display before repeating rapid window lifecycle
-  tests on a shared desktop.
+- The Tk and Qt suites passed on macOS in both PyRolyze runtime modes.
+- Both ran on the Windows desktop with native Vim. Windows SSH session
+  zero does not map Tk windows, so it cannot verify desktop focus.
+- The Pi used its external XFS volume. The Tk menu test skipped the
+  alternate font check because the host lacked a second recognized face.
+- WSL passed with Qt offscreen and Tk on an isolated X display. Earlier
+  grouped runs on WSLg lost their X connection when Weston restarted
+  after signal 11. The cause remains unresolved.
