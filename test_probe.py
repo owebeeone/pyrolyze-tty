@@ -1,0 +1,50 @@
+import unittest
+
+from demo import STREAM
+from PySide6.QtWidgets import QApplication
+from pyrolyze_tty.widget import Grid, Terminal
+
+
+class RenderTest(unittest.TestCase):
+    def test_stream_and_resize(self):
+        app = QApplication.instance() or QApplication([])
+        with Terminal(cols=50, rows=13) as terminal:
+            # Deliberately split VT sequences across writes.
+            for start in range(0, len(STREAM), 3):
+                terminal.feed(STREAM[start:start + 3])
+            grid = Grid(terminal)
+            grid.show()
+            try:
+                app.processEvents()
+                self.assertEqual(terminal.text().splitlines()[9].strip(), "ok   24-bit color")
+                self.assertEqual(terminal.cursor, (12, 11))
+                self.check_capture(grid)
+                grid.resize(grid.width() + 5 * grid.cw, grid.height() + grid.ch)
+                app.processEvents()
+                self.assertEqual(terminal.size, (55, 14))
+                self.check_capture(grid)
+                terminal.feed(b"\x1b[14;55H")
+                grid.refresh()
+                self.assertIn("#70e1c0", self.cell_colors(grid, 54, 13))
+                self.assertNotIn("#70e1c0", self.cell_colors(grid, 12, 11))
+            finally:
+                grid.close()
+
+    def cell_colors(self, grid, x, y):
+        image = grid.grab().toImage()
+        scale = image.devicePixelRatio()
+        return {
+            image.pixelColor(round((grid.padding + x * grid.cw + dx) * scale),
+                             round((grid.padding + y * grid.ch + dy) * scale)).name()
+            for dx in range(grid.cw) for dy in range(grid.ch)
+        }
+
+    def check_capture(self, grid):
+        self.assertEqual(self.cell_colors(grid, 1, 5), {"#cc6666"})
+        self.assertIn("#70e1c0", self.cell_colors(grid, 12, 11))
+        self.assertIn("#b9ca4a", self.cell_colors(grid, 3, 9))
+        self.assertIn("#ffae5f", self.cell_colors(grid, 7, 9))
+
+
+if __name__ == "__main__":
+    unittest.main()
