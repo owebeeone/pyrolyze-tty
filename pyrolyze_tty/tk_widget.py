@@ -1,0 +1,173 @@
+"""Tk view for a caller-owned Ghostty terminal."""
+import tkinter as tk
+from tkinter import font, messagebox
+
+from .viewport import Viewport, paste_bytes
+from .core import BACKGROUND, DARK, MARGIN, resolve_theme, PADDING, ResizeMode, encode_key, resize, snapshot
+
+
+class TkTerminalWidget(tk.Frame, Viewport):
+    theme = DARK
+    padding = PADDING
+    resize_mode = ResizeMode.PAUSE
+
+    def __init__(self, master, terminal, *, on_input=None, on_resize=None):
+        super().__init__(master, background=MARGIN, borderwidth=0, highlightthickness=0)
+        self.terminal = terminal
+        self.on_input = on_input
+        self.on_resize = on_resize
+        self._pending = None
+        self._attached = True
+        fixed = font.nametofont("TkFixedFont", root=self)
+        self.normal = font.Font(root=self, family=fixed.actual("family"), size=-17)
+        self.bold = font.Font(root=self, family=fixed.actual("family"), size=-17, weight="bold")
+        self.cw = self.normal.measure("M")
+        self.ch = self.normal.metrics("linespace") + 4
+        cols, rows = terminal.size
+        self.configure(width=2 * PADDING + cols * self.cw, height=2 * PADDING + rows * self.ch)
+        # The inner canvas clips glyph overhang at the last column.
+        self.canvas = tk.Canvas(self, background=BACKGROUND, takefocus=True,
+                                borderwidth=0, highlightthickness=0)
+        self.canvas.bind("<Button-1>", self._press)
+        self.canvas.bind("<B1-Motion>", lambda e: self.select_at(e.x, e.y))
+        self.canvas.bind("<MouseWheel>", lambda e: self.scroll_by(-3 if e.delta > 0 else 3))
+        system = self.tk.call("tk", "windowingsystem")
+        if system == "x11":
+            self.canvas.bind("<Button-4>", lambda e: self.scroll_by(-3))
+            self.canvas.bind("<Button-5>", lambda e: self.scroll_by(3))
+        for key, callback in (("c", self.copy), ("v", self.paste)):
+            sequence = f"<Command-{key}>" if system == "aqua" else f"<Control-Shift-{key.upper()}>"
+            self.canvas.bind(sequence, callback)
+        self.canvas.bind("<Shift-Prior>", lambda e: self._page(-1))
+        self.canvas.bind("<Shift-Next>", lambda e: self._page(1))
+        self.canvas.bind("<KeyPress>", self._key)
+        self.bind("<Configure>", lambda event: self.request_resize(event.width, event.height))
+        self.bind("<Destroy>", lambda event: self.detach())
+        terminal.on_reply(self._send)
+        self.refresh()
+
+    def set_font_family(self, family):
+        self.normal.configure(family=family)
+        self.bold.configure(family=family)
+        self.cw = self.normal.measure("M")
+        self.ch = self.normal.metrics("linespace") + 4
+        if self._pending is not None:
+            self.after_cancel(self._pending)
+        self._apply_size(self.winfo_width(), self.winfo_height(), force=True)
+
+    def set_theme(self, theme):
+        self.theme = resolve_theme(theme)
+        self.configure(background=self.theme.margin)
+        self.canvas.configure(background=self.theme.background)
+        self.refresh()
+
+    def _press(self, event):
+        self.canvas.focus_set()
+        self.select_at(event.x, event.y, start=True)
+
+    def _page(self, direction):
+        self.scroll_by(direction * self.terminal.size[1])
+        return "break"
+
+    def copy(self, event=None):
+        text = self.selected_text()
+        if text:
+            self.clipboard_clear()
+            self.clipboard_append(text)
+        return "break"
+
+    def paste(self, event=None):
+        try:
+            text = self.clipboard_get()
+        except tk.TclError:
+            return "break"
+
+        def confirm():
+            return messagebox.askyesno("Paste into terminal",
+                "This paste may run commands. Continue?", parent=self, default="no")
+
+        data = paste_bytes(self.terminal, text, confirm)
+        if data:
+            self.follow_input()
+            self._send(data)
+        return "break"
+
+    def _send(self, data):
+        if data and self.on_input:
+            self.on_input(data)
+
+    def _key(self, event):
+        name = "Enter" if event.keysym == "KP_Enter" else event.keysym
+        data = encode_key(self.terminal, name, event.char, bool(event.state & 4))
+        if data:
+            self.follow_input()
+            self._send(data)
+        return "break"
+
+    def request_resize(self, width, height):
+        """Schedule the latest host allocation, in pixels, including padding."""
+        if self._attached:
+            self._bounds = (width, height)
+            if self.resize_mode is ResizeMode.PAUSE and self._pending is not None:
+                self.after_cancel(self._pending)
+                self._pending = None
+            if self._pending is None:
+                self._pending = self.after(self.resize_mode.delay, self._flush_resize)
+
+    def _flush_resize(self):
+        self._apply_size(*self._bounds)
+
+    def _apply_size(self, width, height, force=False):
+        self._pending = None
+        if resize(self.terminal, width, height, self.cw, self.ch, self._notify_size) or force:
+            self.refresh()
+
+    def _notify_size(self, cols, rows):
+        self.anchor = self.extent = None
+        if self.on_resize:
+            self.on_resize(cols, rows)
+
+    def feed(self, data):
+        self.anchor = self.extent = None
+        self.terminal.feed(data)
+        self.refresh()
+
+    def refresh(self):
+        cols, rows = self.terminal.size
+        canvas = self.canvas
+        canvas.place(x=PADDING, y=PADDING, width=cols * self.cw, height=rows * self.ch)
+        cells, cursor = snapshot(self.terminal, self.theme)
+        canvas.delete("all")
+        for x, y, _, _, bg, _ in cells:
+            if bg != self.theme.background:
+                canvas.create_rectangle(x * self.cw, y * self.ch, (x + 1) * self.cw,
+                                        (y + 1) * self.ch, fill=bg, outline="", tags="background")
+        for x, y, text, fg, _, bold in cells:
+            if text and text != " ":
+                canvas.create_text(x * self.cw, y * self.ch + 2, anchor="nw", text=text,
+                                   font=self.bold if bold else self.normal, fill=fg, tags="glyph")
+        if cursor is not None:
+            x, y = cursor
+            canvas.create_rectangle(x * self.cw, y * self.ch, x * self.cw + 2, (y + 1) * self.ch,
+                                    fill=self.theme.cursor, outline="", tags="cursor")
+
+        if self.on_scroll:
+            self.on_scroll(self.scroll_state)
+        self.refresh_selection()
+
+    def refresh_selection(self):
+        canvas = self.canvas
+        canvas.delete("selection")
+        for x, y, width in self.highlight():
+            canvas.create_rectangle(x, y, x + width, y + self.ch, fill=self.theme.selection,
+                                    outline="", tags="selection")
+        canvas.tag_raise("glyph")
+        canvas.tag_raise("cursor")
+
+    def detach(self):
+        if self._attached:
+            self._attached = False
+            if self._pending is not None:
+                self.after_cancel(self._pending)
+            self.terminal.on_reply(None)
+            self.on_input = self.on_resize = self.on_scroll = None

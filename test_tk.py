@@ -1,0 +1,201 @@
+"""Tk-only integration tests. Run in a separate process from Qt on macOS."""
+import os
+import shutil
+import sys
+import time
+import unittest
+from importlib.util import find_spec
+
+if not find_spec("pyrolyze_tk") or not find_spec("_tkinter"):
+    raise unittest.SkipTest("Tk extra or tkinter unavailable")
+if sys.platform.startswith("linux") and not os.environ.get("DISPLAY"):
+    raise unittest.SkipTest("Tk needs an X display")
+
+from demo import STREAM
+from pyrolyze_tty import Terminal, TkTerminalWidget
+from pyrolyze_tty.tk_app import session, view
+
+from pyrolyze_tty.core import ResizeMode
+
+WINDOWS = sys.platform == "win32"
+
+
+# Windows SSH session zero does not map windows. In that environment run
+# the canvas and transport tests with explicit host allocations.
+UNMAPPED = WINDOWS and os.environ.get("TTY_TEST_UNMAPPED") == "1"
+
+
+def allocate(window, grid, cols, rows):
+    width, height = 48 + cols * grid.cw, 48 + rows * grid.ch
+    if UNMAPPED:
+        grid.request_resize(width, height)
+    else:
+        window.geometry(f"{width + grid.master.master.winfo_children()[0].winfo_reqwidth()}x{height}")
+
+
+def wait(window, grid, condition):
+    deadline = time.monotonic() + 12
+    while not condition():
+        if time.monotonic() > deadline:
+            raise AssertionError(f"Timed out at {grid.terminal.size} with {grid.terminal.text()!r}")
+        window.update()
+        time.sleep(0.01)
+
+
+class TkTest(unittest.TestCase):
+    @unittest.skipIf(UNMAPPED, "requires a mapped surface")
+    def test_terminal_menu(self):
+        from unittest.mock import patch
+        with session() as (window, grid, child):
+            wait(window, grid, lambda: grid.canvas.winfo_ismapped())
+            menu = grid.popup.widget
+            end = menu.index("end")
+            self.assertIs(grid.resize_mode, ResizeMode.PAUSE)
+            self.assertEqual(menu.getvar(menu.entrycget(end, "variable")), "PAUSE")
+            for index, mode in enumerate(ResizeMode, end - 2):
+                menu.invoke(index)
+                self.assertIs(grid.resize_mode, mode)
+            if end != 8:
+                self.skipTest("No alternate monospace font")
+            if grid.event_info("<<ContextMenu>>"):
+                with patch.object(menu, "tk_popup") as popup:
+                    grid.canvas.event_generate(grid.event_info("<<ContextMenu>>")[0], x=10, y=10)
+                    popup.assert_called_once()
+            original = grid.normal.actual("family")
+            for index in (4, 3):
+                menu.invoke(index)
+                self.assertEqual(grid.normal.actual("family"), menu.entrycget(index, "label"))
+                self.assertEqual(grid.bold.actual("family"), grid.normal.actual("family"))
+                self.assertEqual(grid.terminal.size, ((grid.winfo_width() - 48) // grid.cw,
+                                                      (grid.winfo_height() - 48) // grid.ch))
+            self.assertEqual(grid.normal.actual("family"), original)
+            self.assertIsNone(child.poll())
+
+    def test_history_and_clipboard(self):
+        from unittest.mock import patch
+        with Terminal(cols=50, rows=13) as terminal, view(terminal, theme="light") as (window, grid):
+            window.update()
+            grid.feed(b"history\r\n" + b"row\r\n" * 25)
+            bar = grid.master.master.winfo_children()[0]
+            self.assertEqual(grid.canvas.cget("background"), "#fafafa")
+            self.assertGreater(bar.get()[0], 0)
+            window.tk.call(bar["command"], "moveto", 0)
+            self.assertEqual(grid.scroll_state.offset, 0)
+            self.assertFalse(grid.canvas.find_withtag("cursor"))
+            grid.select_at(0, 0, start=True)
+            grid.select_at(6 * grid.cw, 0)
+            self.assertTrue(grid.canvas.find_withtag("selection"))
+            menu = grid.popup.widget
+            with patch.object(grid, "clipboard_clear"), patch.object(grid, "clipboard_append") as put:
+                menu.invoke(0)
+                put.assert_called_once_with("history")
+                if not UNMAPPED:
+                    grid.canvas.focus_force()
+                    window.update()
+                    aqua = grid.tk.call("tk", "windowingsystem") == "aqua"
+                    grid.canvas.event_generate("<KeyPress-Shift_L>")
+                    grid.canvas.event_generate("<Command-c>" if aqua else "<Control-Shift-C>")
+                    self.assertEqual(put.call_count, 2)
+            sent = []
+            grid.on_input = sent.append
+            with patch.object(grid, "clipboard_get", return_value="abc"):
+                menu.invoke(1)
+            self.assertEqual(sent, [b"abc"])
+            self.assertEqual(bar.get()[1], 1)
+
+    def test_canvas(self):
+        with Terminal(cols=50, rows=13) as terminal, view(terminal) as (window, grid):
+            self.assertIsInstance(grid, TkTerminalWidget)
+            replies = []
+            grid.on_input = replies.append
+            grid.feed(STREAM + b"\x1b[6n")
+            canvas = grid.canvas
+            window.update_idletasks()
+            self.assertEqual(replies, [b"\x1b[12;13R"])
+            self.assertEqual(grid.cget("background"), "#ab714e")
+            self.assertEqual(int(canvas.place_info()["x"]), 24)
+            self.assertEqual(int(canvas.place_info()["y"]), 24)
+            self.assertEqual(canvas.coords("cursor")[:2], [12 * grid.cw, 11 * grid.ch])
+            self.assertEqual(canvas.itemcget("background", "fill"), "#cc6666")
+            colors = {canvas.itemcget(i, "fill") for i in canvas.find_withtag("glyph")}
+            self.assertIn("#ffae5f", colors)
+            self.assertIn("#b9ca4a", colors)
+
+    @unittest.skipIf(UNMAPPED, "requires a visible desktop for native Tk key events")
+    def test_keys(self):
+        with Terminal(cols=50, rows=13) as terminal, view(terminal) as (window, grid):
+            replies = []
+            grid.on_input = replies.append
+            canvas = grid.canvas
+            wait(window, grid, lambda: canvas.winfo_ismapped())
+            canvas.focus_force()
+            window.update()
+            for key in ("Left", "Tab", "BackSpace", "Return"):
+                canvas.event_generate(f"<KeyPress-{key}>")
+            canvas.event_generate("<Control-KeyPress-c>")
+            self.assertEqual(replies, [b"\x1b[D", b"\t", b"\x7f", b"\r", b"\x03"])
+
+    def test_live_shell(self):
+        with session() as (window, grid, child):
+            def ready():
+                return ">" in grid.terminal.text() if WINDOWS else grid.terminal.text().strip()
+
+            wait(window, grid, ready)
+            grid.on_input(b"7*6\r" if WINDOWS else b"echo $((7*6))\r")
+            wait(window, grid, lambda: "42" in grid.terminal.text().splitlines())
+            for i in range(1, 31):
+                allocate(window, grid, 60 + i, 10 + i // 2)
+                window.update_idletasks()
+            wait(window, grid, lambda: grid.terminal.size == (90, 25))
+            grid.on_input(b"[Console]::WindowWidth*100+[Console]::WindowHeight\r" if WINDOWS
+                          else b"stty size\r")
+            expected = "9025" if WINDOWS else "25 90"
+            wait(window, grid, lambda: expected in grid.terminal.text().splitlines())
+            grid.on_input(b"exit\r")
+            timed_out = []
+            timeout = window.after(8000, lambda: (timed_out.append(True), window.quit()))
+            window.mainloop()
+            window.after_cancel(timeout)
+            self.assertFalse(timed_out)
+        self.assertEqual(child.returncode, 0)
+
+    @unittest.skipUnless(shutil.which("vim") or shutil.which("vi"), "requires Vim")
+    def test_vim_resize(self):
+        with session() as (window, grid, child):
+            wait(window, grid, lambda: grid.terminal.text().strip())
+            editor = "vim" if shutil.which("vim") else "vi"
+            grid.on_input((editor + " -Nu NONE -i NONE -n -c 'set shortmess+=I laststatus=2' "
+                           "-c 'normal! gg'\r").encode())
+
+            def markers():
+                return [item for item in grid.canvas.find_withtag("glyph")
+                        if grid.canvas.itemcget(item, "text") == "~"]
+
+            wait(window, grid, lambda: len(markers()) == 15)
+            for mode in (ResizeMode.LIVE, ResizeMode.PAUSE):
+                grid.resize_mode = mode
+                allocate(window, grid, 62, 13)
+                wait(window, grid, lambda: len(markers()) == 10)
+                for i in range(1, 31):
+                    allocate(window, grid, 62 + i, 13 + i // 2)
+                    window.update()
+                    time.sleep(0.005)
+                if mode is ResizeMode.LIVE:
+                    self.assertNotEqual(grid.terminal.size, (62, 13), "no resize during drag")
+                wait(window, grid, lambda: len(markers()) == 25)
+                self.assertEqual(grid.terminal.size, (92, 28))
+                self.assertEqual(grid.terminal.text().splitlines()[1:26], ["~"] * 25)
+            grid.on_input(b":q!\r")
+            wait(window, grid, lambda: not markers())
+        self.assertIsNotNone(child.poll())
+
+    def test_close_under_load(self):
+        with session("cmd" if WINDOWS else "sh") as (window, grid, child):
+            wait(window, grid, lambda: grid.terminal.text().strip())
+            grid.on_input(b"for /L %i in (1,1,50000) do @echo burst%i\r" if WINDOWS
+                          else b"i=0; while [ $i -lt 50000 ]; do echo burst$i; i=$((i+1)); done\r")
+            wait(window, grid, lambda: any(line.startswith("burst")
+                                           for line in grid.terminal.text().splitlines()))
+            # Let the output pipe fill before closing the GUI.
+            time.sleep(0.2)
+        self.assertIsNotNone(child.poll())

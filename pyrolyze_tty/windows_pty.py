@@ -1,10 +1,9 @@
 """One helper per Windows session so native handles die with the shell."""
-import json
-import sys
 from contextlib import contextmanager
-from pathlib import Path
 
 from PySide6.QtCore import QProcess, QTimer
+
+from .conpty_protocol import command_line, message
 
 
 class ConPTY:
@@ -17,10 +16,8 @@ class ConPTY:
         self.returncode = None
 
     def start(self, shell):
-        helper = Path(__file__).with_name("_conpty.py")
-        cols, rows = self.grid.terminal.size
-        self.process.start(sys.executable, ["-I", "-u", str(helper), shell or "powershell",
-                                            str(cols), str(rows)])
+        program, *args = command_line(shell, self.grid.terminal.size)
+        self.process.start(program, args)
         if not self.process.waitForStarted(5000):
             raise OSError(self.process.errorString())
         self.grid.input_bytes.connect(self.send)
@@ -30,11 +27,11 @@ class ConPTY:
     def command(self, value):
         # Newline-delimited JSON keeps resize messages in order with user input.
         if self.process.state() == QProcess.ProcessState.Running:
-            self.process.write((json.dumps(value) + "\n").encode("ascii"))
+            self.process.write(message(value))
 
     def send(self, data):
         if data:
-            self.command(data.decode("utf-8"))
+            self.command(data)
 
     def resize(self, cols, rows):
         self.command([cols, rows])

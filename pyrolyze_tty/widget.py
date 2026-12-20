@@ -2,87 +2,67 @@
 import sys
 
 from ghostty import Terminal
-from ghostty._ffi import check, ffi, lib
 from PySide6.QtGui import QColor, QFontDatabase, QFontMetrics, QPainter
 from PySide6.QtCore import Qt, QTimer, Signal
-from PySide6.QtWidgets import QWidget
+from PySide6.QtWidgets import QApplication, QMessageBox, QWidget
+
+from .viewport import Viewport, paste_bytes
+from .core import BACKGROUND, DARK, MARGIN, resolve_theme, PADDING, ResizeMode, encode_key, resize, snapshot
 
 
-def palette():
-    colors = ffi.new("GhosttyColorRgb[256]")
-    lib.ghostty_color_palette_default(colors)
-    return [QColor(c.r, c.g, c.b) for c in colors]
+def default_font():
+    font = QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont)
+    if "Menlo" in QFontDatabase.families():
+        font.setFamily("Menlo")
+    font.setPixelSize(17)
+    return font
 
 
-PALETTE = palette()
-BACKGROUND = QColor("#101620")
-FOREGROUND = QColor("#e7edf5")
-CURSOR = QColor("#70e1c0")
-
-
-def color(spec, default):
-    if spec is None:
-        return default
-    kind, value = spec
-    return PALETTE[value] if kind == "palette" else QColor(*value)
-
-
-def snapshot(terminal):
-    # Copy while references are valid. No native grid refs survive a mutation.
-    cols, rows = terminal.size
-    buf = ffi.new("uint32_t[32]")
-    length = ffi.new("size_t *")
-    cells = []
-    for y in range(rows):
-        for x in range(cols):
-            ref = terminal.ref(x, y)
-            check(lib.ghostty_grid_ref_graphemes(ref, buf, len(buf), length), "graphemes")
-            text = "".join(chr(buf[i]) for i in range(length[0]))
-            style = terminal.style(x, y)
-            fg = color(style["fg"], FOREGROUND)
-            bg = color(style["bg"], BACKGROUND)
-            if style["inverse"]:
-                fg, bg = bg, fg
-            if text or bg != BACKGROUND:
-                cells.append((x, y, text, fg, bg, style["bold"]))
-    cursor = terminal.cursor if terminal.get("cursor_visible", "bool") else None
-    return cells, cursor
-
-
-class Grid(QWidget):
-    padding = 24
-    padding_color = BACKGROUND
+class Grid(QWidget, Viewport):
+    theme = DARK
+    padding = PADDING
+    padding_color = QColor(BACKGROUND)
 
     def __init__(self, terminal, parent=None):
         super().__init__(parent)
         self.setWindowTitle("pyrolyze-tty")
         self.terminal = terminal
-        font = QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont)
-        if "Menlo" in QFontDatabase.families():
-            font.setFamily("Menlo")
-        font.setPixelSize(17)
+        font = default_font()
+        self._set_metrics(font)
+        cols, rows = terminal.size
+        self.resize(cols * self.cw + 2 * self.padding, rows * self.ch + 2 * self.padding)
+        self.refresh()
+
+    def _set_metrics(self, font):
         self.setFont(font)
         metrics = QFontMetrics(font)
         self.cw = metrics.horizontalAdvance("M")
         self.ch = metrics.height() + 4
         self.baseline = metrics.ascent() + 2
-        cols, rows = terminal.size
-        self.resize(cols * self.cw + 2 * self.padding, rows * self.ch + 2 * self.padding)
-        self.refresh()
+
+    def set_font_family(self, family):
+        font = self.font()
+        font.setFamily(family)
+        self._set_metrics(font)
+        self.apply_size()
+        self.update()
 
     def refresh(self):
-        self.cells, self.cursor = snapshot(self.terminal)
+        self.cells, self.cursor = snapshot(self.terminal, self.theme)
+        if self.on_scroll:
+            self.on_scroll(self.scroll_state)
+        self.refresh_selection()
+
+    def refresh_selection(self):
+        self.spans = self.highlight()
         self.update()
 
     def resizeEvent(self, event):
         self.apply_size()
 
     def apply_size(self):
-        cols = max(1, (self.width() - 2 * self.padding) // self.cw)
-        rows = max(1, (self.height() - 2 * self.padding) // self.ch)
-        if (cols, rows) != self.terminal.size:
-            self.terminal.resize(cols, rows, self.cw, self.ch)
-            self.grid_resized(cols, rows)
+        if resize(self.terminal, self.width(), self.height(), self.cw, self.ch, self.grid_resized):
+            self.anchor = self.extent = None
             self.refresh()
 
     def grid_resized(self, cols, rows):
@@ -94,26 +74,29 @@ class Grid(QWidget):
             painter.translate(self.padding, self.padding)
             cols, rows = self.terminal.size
             painter.setClipRect(0, 0, cols * self.cw, rows * self.ch)
-            painter.fillRect(0, 0, cols * self.cw, rows * self.ch, BACKGROUND)
+            painter.fillRect(0, 0, cols * self.cw, rows * self.ch, QColor(self.theme.background))
             for x, y, _, _, bg, _ in self.cells:
-                if bg != BACKGROUND:
-                    painter.fillRect(x * self.cw, y * self.ch, self.cw, self.ch, bg)
+                if bg != self.theme.background:
+                    painter.fillRect(x * self.cw, y * self.ch, self.cw, self.ch, QColor(bg))
+            for x, y, width in self.spans:
+                painter.fillRect(x, y, width, self.ch, QColor(self.theme.selection))
             font = self.font()
             for x, y, text, fg, _, bold in self.cells:
                 if text:
                     font.setBold(bold)
                     painter.setFont(font)
-                    painter.setPen(fg)
+                    painter.setPen(QColor(fg))
                     painter.drawText(x * self.cw, y * self.ch + self.baseline, text)
             if self.cursor is not None:
                 x, y = self.cursor
-                painter.fillRect(x * self.cw, y * self.ch, 2, self.ch, CURSOR)
+                painter.fillRect(x * self.cw, y * self.ch, 2, self.ch, QColor(self.theme.cursor))
 
 
 class TerminalWidget(Grid):
     """Display a caller-owned Terminal. Connect input_bytes to the transport."""
 
-    padding_color = QColor("#ab714e")
+    resize_mode = ResizeMode.PAUSE
+    padding_color = QColor(MARGIN)
     input_bytes = Signal(bytes)
     size_changed = Signal(int, int)
 
@@ -125,30 +108,71 @@ class TerminalWidget(Grid):
         self._resize_timer.timeout.connect(self.apply_size)
         terminal.on_reply(self._reply)
 
+    def set_theme(self, theme):
+        self.theme = resolve_theme(theme)
+        self.padding_color = QColor(self.theme.margin)
+        self.refresh()
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            point = event.position().toPoint()
+            self.select_at(point.x() - self.padding, point.y() - self.padding, start=True)
+
+    def mouseMoveEvent(self, event):
+        if event.buttons() & Qt.MouseButton.LeftButton:
+            point = event.position().toPoint()
+            self.select_at(point.x() - self.padding, point.y() - self.padding)
+
+    def wheelEvent(self, event):
+        delta = event.pixelDelta().y() or event.angleDelta().y()
+        if delta:
+            self.scroll_by(-max(1, abs(delta) // 40) if delta > 0 else max(1, abs(delta) // 40))
+            event.accept()
+
+    def copy(self):
+        text = self.selected_text()
+        if text:
+            QApplication.clipboard().setText(text)
+
+    def paste(self):
+        def confirm():
+            return QMessageBox.question(self, "Paste into terminal",
+                "This paste may run commands. Continue?", QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No) == QMessageBox.StandardButton.Yes
+
+        data = paste_bytes(self.terminal, QApplication.clipboard().text(), confirm)
+        if data:
+            self.follow_input()
+            self.input_bytes.emit(data)
+
     def _reply(self, data):
         # CFFI expects a void callback, whereas Signal.emit returns a bool.
         self.input_bytes.emit(data)
 
     def feed(self, data: bytes):
         """Apply output bytes on the Qt GUI thread."""
+        self.anchor = self.extent = None
         self.terminal.feed(data)
         self.refresh()
 
     def resizeEvent(self, event):
-        # Keep the old grid and PTY in sync until the drag settles.
-        self._resize_timer.start(60)
+        # Read the latest bounds on each tick, even during continuous drags.
+        if self.resize_mode is ResizeMode.PAUSE or not self._resize_timer.isActive():
+            self._resize_timer.start(self.resize_mode.delay)
 
     def grid_resized(self, cols, rows):
         self.size_changed.emit(cols, rows)
 
     def detach(self):
         """Stop pending callbacks before closing the caller-owned terminal."""
+        self.on_scroll = None
         self._resize_timer.stop()
         self.terminal.on_reply(None)
 
     def event(self, event):
         # QWidget normally consumes Tab for focus traversal.
         if event.type() == event.Type.KeyPress and event.key() == Qt.Key.Key_Tab:
+            self.follow_input()
             self.input_bytes.emit(b"\t")
             return True
         return super().event(event)
@@ -157,13 +181,23 @@ class TerminalWidget(Grid):
         key = event.key()
         keys = Qt.Key
         control = Qt.KeyboardModifier.MetaModifier if sys.platform == "darwin" else Qt.KeyboardModifier.ControlModifier
-        arrows = {keys.Key_Up: "A", keys.Key_Down: "B", keys.Key_Right: "C", keys.Key_Left: "D"}
-        special = {keys.Key_Return: "\r", keys.Key_Enter: "\r", keys.Key_Backspace: "\x7f",
-                   keys.Key_Escape: "\x1b", keys.Key_Delete: "\x1b[3~"}
-        if event.modifiers() & control and keys.Key_A <= key <= keys.Key_Z:
-            self.input_bytes.emit(bytes([key - keys.Key_A + 1]))
-        elif key in arrows:
-            prefix = "\x1bO" if self.terminal.mode(1) else "\x1b["
-            self.input_bytes.emit((prefix + arrows[key]).encode())
-        else:
-            self.input_bytes.emit(special.get(key, event.text()).encode())
+        shortcut = Qt.KeyboardModifier.ControlModifier
+        if sys.platform != "darwin":
+            shortcut |= Qt.KeyboardModifier.ShiftModifier
+        if event.modifiers() == shortcut and key in (keys.Key_C, keys.Key_V):
+            if key == keys.Key_C:
+                self.copy()
+            else:
+                self.paste()
+            return
+        if event.modifiers() == Qt.KeyboardModifier.ShiftModifier and key in (keys.Key_PageUp, keys.Key_PageDown):
+            self.scroll_by(self.terminal.size[1] * (-1 if key == keys.Key_PageUp else 1))
+            return
+        names = {keys.Key_Up: "Up", keys.Key_Down: "Down", keys.Key_Right: "Right",
+                 keys.Key_Left: "Left", keys.Key_Return: "Return", keys.Key_Enter: "Enter",
+                 keys.Key_Backspace: "BackSpace", keys.Key_Escape: "Escape", keys.Key_Delete: "Delete"}
+        name = chr(key) if keys.Key_A <= key <= keys.Key_Z else names.get(key, "")
+        data = encode_key(self.terminal, name, event.text(), bool(event.modifiers() & control))
+        if data:
+            self.follow_input()
+            self.input_bytes.emit(data)

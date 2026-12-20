@@ -5,16 +5,18 @@ build-backend = "uv_build"
 [project]
 name = "pyrolyze-tty"
 version = "0.1.0"
-description = "Ghostty-backed Qt 6 terminal widget and PyRolyze local shell demo"
+description = "Ghostty-backed Tk and Qt 6 terminal widgets and PyRolyze local shell demo"
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
     "libghostty-py==0.3.3",
     "pywinpty==3.1.2; sys_platform == 'win32'",
-    "PySide6>=6.8,<7",
     "pyrolyze>=0.1.5,<0.2",
-    "pyrolyze-qt6>=0.1.4,<0.2",
 ]
+
+[project.optional-dependencies]
+qt = ["PySide6>=6.8,<7", "pyrolyze-qt6>=0.1.4,<0.2"]
+tk = ["pyrolyze-tk>=0.1.4,<0.2"]
 
 [project.scripts]
 pyrolyze-tty = "pyrolyze_tty.app:main"
@@ -22,4 +24,4 @@ pyrolyze-tty-render = "pyrolyze_tty.render:main"
 
 [tool.uv.build-backend]
 module-root = ""
-source-include = ["test_*.py", "demo.py", "app.py", "probe.py", "requirements.txt", "preview.png", "padding.png"]
+source-include = ["examples/**", "test_*.py", "demo.py", "app.py", "probe.py", "requirements.txt", "preview.png", "padding.png"]

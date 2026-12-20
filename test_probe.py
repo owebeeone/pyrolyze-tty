@@ -1,4 +1,8 @@
 import unittest
+from importlib.util import find_spec
+
+if not find_spec("pyrolyze_qt6") or not find_spec("PySide6"):
+    raise unittest.SkipTest("Qt extra not installed")
 
 from demo import STREAM
 from PySide6.QtWidgets import QApplication

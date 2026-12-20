@@ -1,7 +1,7 @@
 # pyrolyze-tty
 
-A PySide6 terminal widget backed by Ghostty and a PyRolyze Qt 6 demo with
-a local interactive shell. The pinned libghostty-py wheel bundles
+One Python distribution provides a Ghostty terminal with a PyRolyze Tk
+or Qt 6 frontend and an interactive local shell. The pinned libghostty-py wheel bundles
 libghostty-vt 1.1.0 and provides the CFFI bindings used to read cells.
 
 | Platform | Transport | Default shell | Alternative |
@@ -15,27 +15,36 @@ The Windows demo runs ConPTY in a helper per session. Exiting releases
 the native handles, and the helper clears inherited Ctrl-C suppression
 without changing the embedding application's console policy.
 
+Right-click the terminal surface to change the font for that window.
+On macOS the choices are Menlo and Monaco when installed. Other systems
+use the default fixed font and a second recognized monospace family if
+available. The window stays put and the shell receives the new grid size.
+
+Compare the [runnable Tk and Qt examples](examples/README.md) and follow each window from its PyRolyze menu to the terminal renderer.
+
 ## Install and run
 
-From the member root with uv installed, run
+Choose a frontend when installing. A bare install provides the core only.
+Existing Qt installations should now request the Qt extra. Tk needs a
+Python build with Tcl/Tk and a display. Run `python -m tkinter` to check
+that your interpreter can open a window. Tk on Linux uses X11 or XWayland.
 
-```sh
-uv venv --python 3.12
-source .venv/bin/activate
-uv pip install .
-pyrolyze-tty
-```
+From the member root, create a virtual environment with `uv venv --python 3.12`
+and run one of the following commands.
 
-On Windows, run the following in PowerShell from the member root.
+| Install | Command | Default UI |
+|---|---|---|
+| Tk only | `uv pip install '.[tk]'` | Tk, no PySide6 dependency |
+| Qt only | `uv pip install '.[qt]'` | Qt 6, no PyRolyze Tk dependency |
+| Both | `uv pip install '.[qt,tk]'` | Qt 6 |
 
-```powershell
-uv venv --python 3.13
-uv pip install .
-.venv\Scripts\pyrolyze-tty.exe
-```
+On macOS or Linux run `.venv/bin/pyrolyze-tty`. On Windows use
+`.venv\Scripts\pyrolyze-tty.exe`. With both installed, choose a frontend
+explicitly using `--backend tk` or `--backend qt`. Each process loads
+only its selected toolkit.
 
-Alternatively, install a built wheel with
-`uv pip install dist/pyrolyze_tty-0.1.0-py3-none-any.whl`.
+For a built wheel, use the same extras, for example
+`uv pip install 'dist/pyrolyze_tty-0.1.0-py3-none-any.whl[tk]'`.
 After installation, `python -m pyrolyze_tty` also opens the shell.
 Commands run as the current user in the launch directory. The demo disables user startup files when starting zsh.
 
@@ -43,13 +52,63 @@ On POSIX try `echo $((7*6))`, resize the window and run `stty size`.
 In PowerShell try `7*6` and `[Console]::WindowWidth`. Type `exit`
 or close the window to end the session. Copper marks everything outside
 the grid, including the 24-pixel margins and leftover partial cells.
-During a drag the current grid stays in place. After 60 ms without another
-resize event, Ghostty and the PTY switch to the final whole-cell dimensions
-together. This avoids flooding foreground programs with intermediate sizes.
+By default, the terminal waits for a 30 ms pause in resizing before applying
+the latest whole-cell dimensions to Ghostty and the PTY together. To update
+while dragging, right-click and choose a 40 ms or 100 ms interval. Each
+window has its own setting.
 
 ![Local shell and grid boundary](padding.png)
 
-## Embed the widget
+## Selection and history
+
+Drag across cells to select. Right-click for Copy and Paste, or use
+Command+C/V on macOS and Ctrl+Shift+C/V elsewhere. Ctrl+C still sends
+an interrupt. Ghostty encodes bracketed paste when requested by the
+foreground program. The demo asks before pasting potentially executable
+text such as multiple lines. New output and grid resizing clear selection.
+
+Scroll with the wheel, the vertical scrollbar or Shift+Page Up/Down.
+Typing or pasting returns to live output. The terminal keeps its own history.
+The host can supply a native scrollbar or omit it. Read `widget.scroll_state`
+(offset, visible rows, total rows), assign `widget.on_scroll` to receive
+updates and call `widget.scroll_to(row)` or `widget.scroll_by(delta)`.
+
+## PyRolyze themes
+
+Both demo sessions accept `theme="light"`, `theme="dark"` (default), or
+a `TerminalTheme` with background, foreground, cursor, margin and selection
+colors. Explicit ANSI colors come from Ghostty. In a PyRolyze component
+under a `UNIFIED_THEME` override, call `bind_theme(widget)` from
+`pyrolyze_tty.theme` to follow changes. Native hosts can call
+`widget.set_theme(theme)` directly.
+
+The PyRolyze shell components declare the scrollbar alongside the terminal.
+Style Qt's `QScrollBar#terminalScroll` in the host stylesheet or use the Tk
+theme's `Vertical.TScrollbar` style. Neither widget installs a global theme.
+
+## Embed Tk
+
+```python
+import tkinter as tk
+from pyrolyze_tty import Terminal, TkTerminalWidget
+
+root = tk.Tk()
+with Terminal(cols=80, rows=18) as terminal:
+    widget = TkTerminalWidget(root, terminal, on_input=print, on_resize=print)
+    widget.pack(fill="both", expand=True)
+    widget.canvas.focus_set()
+    widget.feed(b"\x1b[32mReady\x1b[0m\r\n")
+    try:
+        root.mainloop()
+    finally:
+        widget.detach()
+```
+
+The Tk callbacks receive input bytes and the final column and row counts.
+Deliver output to `feed` on the Tk thread. The widget never starts a process
+on its own. See `pyrolyze_tty/tk_app.py` for a live shell in a PyRolyze host.
+
+## Embed Qt
 
 The caller owns the terminal and transport. This standalone example displays
 a byte stream without spawning a shell.
@@ -64,7 +123,7 @@ with Terminal(cols=80, rows=18) as terminal:
     try:
         widget.input_bytes.connect(print)
         widget.size_changed.connect(lambda cols, rows: print(cols, rows))
-        widget.feed(b"\\x1b[32mReady\\x1b[0m\\r\\n")
+        widget.feed(b"\x1b[32mReady\x1b[0m\r\n")
         widget.show()
         app.exec()
     finally:
@@ -76,39 +135,49 @@ transport writer for keystrokes and Ghostty replies. Initialize the peer
 with the same dimensions, then use `size_changed(columns, rows)` for
 updates. POSIX `tcsetwinsize` takes rows first. Keep the terminal alive
 while the widget is in use. Call `detach()` before releasing the terminal.
-See `pyrolyze_tty/app.py` for the PyRolyze host and the platform-specific
+See `pyrolyze_tty/qt_app.py` for the PyRolyze host and the platform-specific
 transport modules for the nonblocking PTY and Windows helper examples.
 
 ## Build and test
 
 ```sh
 uv build
-QT_QPA_PLATFORM=offscreen python -m unittest -v
+# Tk extra, with a display
+python -m unittest -v test_tk
+# Qt extra
+QT_QPA_PLATFORM=offscreen python -m unittest -v test_probe test_shell test_viewport
 python demo.py | QT_QPA_PLATFORM=offscreen pyrolyze-tty-render --png capture.png
 ```
 
-On Windows run `.venv\Scripts\python.exe -m unittest -v` with Qt's native
+Run Tk and Qt suites in separate processes. On Windows use the virtual
+environment Python with the same test modules and Qt's native
 Windows platform plugin. The offscreen plugin may lack usable fonts.
 For the editor test, put native Windows Vim ahead of MSYS Vim on PATH.
 
-The renderer reads a finite VT stream through EOF. Omit `--png` to open a
-window. The source launchers `python app.py` and `python probe.py` remain
+The renderer reads a finite VT stream through EOF. Use
+`python demo.py | pyrolyze-tty-render --backend tk` for a Tk window.
+PNG export requires Qt. The source launchers `python app.py` and `python probe.py` remain
 available. The tests exercise Qt pixels, keyboard input, terminal replies,
 Ctrl-C, PTY geometry, rapid resize and shutdown under load. The Vim test
-starts at 62 × 13, then grows in 30 steps to 122 × 43 on POSIX or 92 × 28
-on Windows. It checks the screen text and painted filler rows before any
+starts at 62 × 13, then grows in 30 steps to 92 × 28 for Tk or Windows
+and 122 × 43 for Qt on POSIX. It checks the screen text and painted filler rows before any
 further keypress. Git for Windows' MSYS Vim retained stale dimensions in
 our ConPTY test. Native Windows Vim redrew correctly.
 
 Tested with Qt 6.12.1 on Apple Silicon macOS, ARM64 Raspberry Pi Linux,
 Ubuntu x64 under WSL and native Windows x64. Older Linux systems may need
 another compatible Qt 6 release. The tested Linux ARM64 Qt wheels require
-glibc 2.39 or later. Windows ARM64 and 32-bit Linux are unverified.
+glibc 2.39 or later. Windows ARM64 is unverified. The viewport adapter requires a 64-bit ABI.
+
+Tk was tested on macOS, Raspberry Pi Linux and WSLg. Windows SSH session
+zero cannot map Tk windows. In that environment only, `TTY_TEST_UNMAPPED=1`
+runs the canvas and shell suite with explicit resize requests and skips
+native keyboard dispatch. Run normally on a Windows desktop to test focus
+and actual window events.
 
 ## Limits
 
 The widget scans the entire grid on refresh. Large screens and heavy output
 can lag. It supports basic text, arrows, Tab, Backspace, control letters,
 bold, inverse, indexed and RGB colors, and a steady bar cursor. It assumes
-up to 32 code points per cell. Complex shaping, clipboard integration,
-scrollback navigation, graphics and shared sessions are outside this demo.
+up to 32 code points per cell. Complex shaping, graphics and shared sessions are outside this demo.

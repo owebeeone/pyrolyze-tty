@@ -3,13 +3,19 @@ import subprocess
 import sys
 import time
 import unittest
+from importlib.util import find_spec
+
+if not find_spec("pyrolyze_qt6") or not find_spec("PySide6"):
+    raise unittest.SkipTest("Qt extra not installed")
 
 from PySide6.QtCore import Qt
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QScrollBar
 
 from pyrolyze_tty import Terminal, TerminalWidget
-from pyrolyze_tty.app import session
+from pyrolyze_tty.qt_app import session
+
+from pyrolyze_tty.core import ResizeMode
 
 WINDOWS = sys.platform == "win32"
 
@@ -28,6 +34,60 @@ def enter(grid, command):
 
 
 class ShellTest(unittest.TestCase):
+    def test_terminal_menu(self):
+        with session() as (root, grid, child):
+            menu = next(a.menu() for a in root.widget.actions() if a.objectName() == "terminalAction")
+            actions = menu.actions()[3:]
+            self.assertIs(grid.resize_mode, ResizeMode.PAUSE)
+            self.assertTrue(actions[-1].isChecked())
+            for action, mode in zip(actions[-3:], ResizeMode, strict=True):
+                action.trigger()
+                self.assertIs(grid.resize_mode, mode)
+                self.assertTrue(action.isChecked())
+                self.assertTrue(actions[0].isChecked())
+            actions = actions[:-4]
+            if len(actions) < 2:
+                self.skipTest("No alternate monospace font")
+            original = grid.font().family()
+            grid.customContextMenuRequested.emit(grid.rect().center())
+            self.assertTrue(menu.isVisible())
+            menu.hide()
+            for action in reversed(actions):
+                action.trigger()
+                self.assertEqual(grid.font().family(), action.text())
+                self.assertTrue(action.isChecked())
+                self.assertEqual(grid.terminal.size, ((grid.width() - 48) // grid.cw,
+                                                      (grid.height() - 48) // grid.ch))
+            self.assertEqual(grid.font().family(), original)
+            self.assertIsNone(child.poll())
+
+    def test_history_and_clipboard(self):
+        from unittest.mock import patch
+        with session(theme="light") as (root, grid, child):
+            wait_until(lambda: grid.terminal.text().strip())
+            grid.feed(b"\x1b[3J\x1b[?2004h\x1b[2J\x1b[Hhistory\r\n" + b"row\r\n" * 25)
+            bar = root.widget.findChild(QScrollBar, "terminalScroll")
+            self.assertEqual(grid.theme.background, "#fafafa")
+            self.assertGreater(bar.maximum(), 0)
+            bar.setValue(0)
+            self.assertIsNone(grid.cursor)
+            self.assertEqual(grid.scroll_state.offset, 0)
+            from PySide6.QtCore import QPoint
+            QTest.mousePress(grid, Qt.MouseButton.LeftButton, pos=QPoint(25, 25))
+            QTest.mouseMove(grid, QPoint(25 + grid.cw * 6, 25))
+            QTest.mouseRelease(grid, Qt.MouseButton.LeftButton, pos=QPoint(25 + grid.cw * 6, 25))
+            actions = root.widget.actions()[0].menu().actions()
+            with patch("pyrolyze_tty.widget.QApplication") as app:
+                clipboard = app.clipboard.return_value
+                actions[0].trigger()
+                clipboard.setText.assert_called_once_with("history")
+                clipboard.text.return_value = "abc"
+                sent = []
+                grid.input_bytes.connect(sent.append)
+                actions[1].trigger()
+                self.assertEqual(sent, [b"\x1b[200~abc\x1b[201~"])
+                self.assertEqual(bar.value(), bar.maximum())
+
     def test_widget_reply(self):
         app = QApplication.instance() or QApplication([])
         with Terminal(cols=80, rows=18) as terminal:
@@ -65,7 +125,7 @@ class ShellTest(unittest.TestCase):
             self.assertTrue(grid.hasFocus())
             enter(grid, "echo $((7*6))")
             wait_until(lambda: "42" in grid.terminal.text().splitlines())
-            root.widget.resize(grid.width() + 4 * grid.cw + 3, grid.height() + 2 * grid.ch + 7)
+            root.widget.resize(root.widget.width() + 4 * grid.cw + 3, grid.height() + 2 * grid.ch + 7)
             wait_until(lambda: grid.terminal.size == (84, 20))
             image = grid.grab().toImage()
             scale = image.devicePixelRatio()
@@ -91,12 +151,12 @@ class ShellTest(unittest.TestCase):
         with session() as (root, grid, child):
             wait_until(lambda: grid.terminal.text().strip())
             # Stay inside the 1024 x 768 desktop of a Windows SSH session.
-            root.widget.resize(48 + 62 * grid.cw, 48 + 13 * grid.ch)
+            root.widget.resize(root.widget.width() - grid.width() + 48 + 62 * grid.cw, 48 + 13 * grid.ch)
             wait_until(lambda: grid.terminal.size == (62, 13))
             changes = []
             grid.size_changed.connect(lambda cols, rows: changes.append(grid.terminal.size))
             for step in range(1, 31):
-                root.widget.resize(48 + (62 + step) * grid.cw, 48 + (13 + step // 2) * grid.ch)
+                root.widget.resize(root.widget.width() - grid.width() + 48 + (62 + step) * grid.cw, 48 + (13 + step // 2) * grid.ch)
             wait_until(lambda: changes)
             self.assertEqual(changes, [(92, 28)])
 
@@ -125,16 +185,20 @@ class ShellTest(unittest.TestCase):
             wait_until(lambda: redrawn(80, 18))
 
             def resize(cols, rows):
-                root.widget.resize(48 + cols * grid.cw, 48 + rows * grid.ch)
+                root.widget.resize(root.widget.width() - grid.width() + 48 + cols * grid.cw, 48 + rows * grid.ch)
 
-            resize(62, 13)
-            wait_until(lambda: redrawn(62, 13))
-            cols, rows = (92, 28) if WINDOWS else (122, 43)
-            for step in range(1, 31):
-                resize(62 + (cols - 62) * step // 30, 13 + (rows - 13) * step // 30)
-                QTest.qWait(5)
-            # No keyboard input until all empty-buffer markers are visible.
-            wait_until(lambda: redrawn(cols, rows))
+            for mode in (ResizeMode.LIVE, ResizeMode.PAUSE):
+                grid.resize_mode = mode
+                resize(62, 13)
+                wait_until(lambda: redrawn(62, 13))
+                cols, rows = (92, 28) if WINDOWS else (122, 43)
+                for step in range(1, 31):
+                    resize(62 + (cols - 62) * step // 30, 13 + (rows - 13) * step // 30)
+                    QTest.qWait(5)
+                if mode is ResizeMode.LIVE:
+                    self.assertNotEqual(terminal.size, (62, 13), "no resize during drag")
+                # No keyboard input until all empty-buffer markers are visible.
+                wait_until(lambda: redrawn(cols, rows))
             image = grid.grab().toImage()
             scale = image.devicePixelRatio()
 
@@ -156,7 +220,7 @@ class ShellTest(unittest.TestCase):
                 wait_until(lambda: ">" in grid.terminal.text())
                 enter(grid, "set /a 7*6" if shell == "cmd" else "7*6")
                 wait_until(lambda: "42" in grid.terminal.text().splitlines())
-                root.widget.resize(48 + grid.cw * 96, 48 + grid.ch * 25)
+                root.widget.resize(root.widget.width() - grid.width() + 48 + grid.cw * 96, 48 + grid.ch * 25)
                 wait_until(lambda: grid.terminal.size == (96, 25))
                 if shell == "powershell":
                     grid.input_bytes.emit("Write-Output ('café' + [char]9731)\r".encode())
