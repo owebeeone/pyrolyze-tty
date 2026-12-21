@@ -189,6 +189,7 @@ class Viewport:
 
     def select_all(self):
         """Select the active screen including retained history, without scrolling."""
+        self._dragging = False
         rows = self.scroll_state.total
         cols, _ = self.terminal.size
         self._word_anchor = None

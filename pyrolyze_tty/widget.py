@@ -194,11 +194,12 @@ class TerminalWidget(Grid):
         self.cancel_context()
         self._dragging = False
         left = event.button() == Qt.MouseButton.LeftButton
-        self._context_press = (event.button() == Qt.MouseButton.RightButton or
-                               (sys.platform == "darwin" and left and
-                                bool(event.modifiers() & Qt.KeyboardModifier.MetaModifier)))
-        if self._context_press:
-            if self.contextMenuPolicy() == Qt.ContextMenuPolicy.CustomContextMenu:
+        context = (event.button() == Qt.MouseButton.RightButton or
+                   (sys.platform == "darwin" and left and
+                    bool(event.modifiers() & Qt.KeyboardModifier.MetaModifier)))
+        self._context_press = context and self.contextMenuPolicy() == Qt.ContextMenuPolicy.CustomContextMenu
+        if context:
+            if self._context_press:
                 self.customContextMenuRequested.emit(event.position().toPoint())
             else:
                 self._activate()

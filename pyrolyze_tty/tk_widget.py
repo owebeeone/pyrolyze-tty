@@ -38,6 +38,21 @@ class TkTerminalWidget(tk.Frame, Viewport):
         self.canvas.bind("<MouseWheel>", lambda e: self.scroll_by(-3 if e.delta > 0 else 3))
         system = self.tk.call("tk", "windowingsystem")
         self._aqua = system == "aqua"
+        trigger = "<<ContextMenu>>" if self.event_info("<<ContextMenu>>") else (
+            "<Button-2>" if self._aqua else "<Button-3>"
+        )
+        # A host's physical button binding would shadow a virtual context
+        # binding on the same tag. Give activation its own, earlier tag.
+        self._context_tag = f"TerminalContext{id(self)}"
+        context_sequences = [trigger]
+        if self._aqua:
+            context_sequences.extend(("<Control-Button-1>", "<Control-Double-Button-1>"))
+        for surface in (self.canvas, self):
+            surface.bindtags((self._context_tag, *surface.bindtags()))
+        self._context_commands = {
+            sequence: self.bind_class(self._context_tag, sequence, self._context_press)
+            for sequence in context_sequences
+        }
         for event in ("<FocusIn>", "<FocusOut>", "<Activate>", "<Deactivate>"):
             self.canvas.bind(event, self._focus_changed)
         self._tracking = self._tracking_timer = None
@@ -48,11 +63,11 @@ class TkTerminalWidget(tk.Frame, Viewport):
         if system == "x11":
             self.canvas.bind("<Button-4>", lambda e: self.scroll_by(-3))
             self.canvas.bind("<Button-5>", lambda e: self.scroll_by(3))
-        for key, callback in (("a", self._select_all), ("c", self.copy), ("v", self.paste)):
+        for key, callback in (("a", self.select_all), ("c", self.copy), ("v", self.paste)):
             sequence = f"<Command-{key}>" if system == "aqua" else f"<Control-Shift-{key.upper()}>"
-            self.canvas.bind(sequence, callback)
-        self.canvas.bind("<Shift-Prior>", lambda e: self._page(-1))
-        self.canvas.bind("<Shift-Next>", lambda e: self._page(1))
+            self.canvas.bind(sequence, lambda event, action=callback: self._shortcut(action))
+        self.canvas.bind("<Shift-Prior>", lambda e: self._shortcut(self._page, -1))
+        self.canvas.bind("<Shift-Next>", lambda e: self._shortcut(self._page, 1))
         self.canvas.bind("<KeyPress>", self._key)
         self.bind("<Configure>", lambda event: self.request_resize(event.width, event.height))
         self.bind("<Destroy>", lambda event: self.detach())
@@ -79,15 +94,24 @@ class TkTerminalWidget(tk.Frame, Viewport):
         self.canvas.focus_force()
 
     def owns_keyboard(self):
-        return (self._attached and not self._menu_open and not self._confirming
+        return (self._accepts_input()
                 and self.focus_get() is self.canvas and (not self._aqua or application_active()))
 
     def _focus_changed(self, event):
         if self._attached:
             self._draw_cursor()
 
+    def _context_press(self, event):
+        if not self._accepts_input():
+            return
+        self._dragging = False
+        self.activate()
+        if hasattr(self, "popup"):
+            return self.popup.popup(event)
+        # Leave bare widgets' host bindings and bindtags in control.
+
     def _press(self, event, word=False):
-        if not self._attached:
+        if not self._attached or (self._aqua and event.state & 4):
             return
         if hasattr(self, "popup"):
             self.popup.cancel()
@@ -97,10 +121,13 @@ class TkTerminalWidget(tk.Frame, Viewport):
 
     def _page(self, direction):
         self.scroll_by(direction * self.terminal.size[1])
-        return "break"
 
-    def _select_all(self, event):
-        self.select_all()
+    def _accepts_input(self):
+        return self._attached and not self._menu_open and not self._confirming
+
+    def _shortcut(self, action, *args):
+        if self._accepts_input():
+            action(*args)
         return "break"
 
     def copy(self, event=None):
@@ -139,7 +166,7 @@ class TkTerminalWidget(tk.Frame, Viewport):
             self.on_input(data)
 
     def _key(self, event):
-        if self._menu_open or self._confirming or not self._attached:
+        if not self._accepts_input():
             return "break"
         name = "Enter" if event.keysym == "KP_Enter" else event.keysym
         data = encode_key(self.terminal, name, event.char, bool(event.state & 4))
@@ -233,6 +260,9 @@ class TkTerminalWidget(tk.Frame, Viewport):
     def detach(self):
         if self._attached:
             self._attached = False
+            for sequence, command in self._context_commands.items():
+                self.unbind_class(self._context_tag, sequence)
+                self._root().deletecommand(command)
             if hasattr(self, "popup"):
                 self.popup.cancel()
             self._cancel_resize()

@@ -69,6 +69,89 @@ class TkTest(unittest.TestCase):
             self.assertNotIn(pending, tracking._callbacks)
 
     @unittest.skipIf(UNMAPPED, "requires a mapped surface")
+    def test_bare_context_focus(self):
+        import tkinter as tk
+        with Terminal() as host, view(host) as (root, _), Terminal(cols=30, rows=6) as terminal:
+            window = tk.Toplevel(root)
+            try:
+                other = tk.Entry(window)
+                other.pack()
+                sent, gestures = [], []
+                grid = TkTerminalWidget(window, terminal, on_input=sent.append)
+                grid.pack()
+                window.update()
+                grid.feed(b"one two three")
+                canvas = grid.canvas
+                trigger = (grid.event_info("<<ContextMenu>>") or
+                           ("<Button-2>" if grid._aqua else "<Button-3>",))[0]
+                for sequence in ([trigger, "<Control-Button-1>"] if grid._aqua else [trigger]):
+                    canvas.bind(sequence, lambda e: gestures.append(e.widget), add="+")
+                    grid.select_at(0, 0, start=True, word=True)
+                    other.focus_force()
+                    window.update()
+                    canvas.event_generate(sequence, x=6 * grid.cw, y=1)
+                    wait(window, grid, lambda: window.focus_get() is canvas)
+                    self.assertEqual(gestures.pop(), canvas)
+                    self.assertEqual(grid.selected_text(), "one")
+                    window.focus_get().event_generate("<KeyPress-x>")
+                    self.assertEqual(sent.pop(), b"x")
+            finally:
+                window.destroy()
+
+    @unittest.skipIf(UNMAPPED, "requires a mapped surface")
+    def test_select_all_ends_drag(self):
+        with Terminal(cols=32, rows=6) as terminal, view(terminal) as (window, grid):
+            window.update()
+            grid.feed(b"one two three")
+            send = grid.canvas.event_generate
+            for presses in (1, 2):
+                send("<ButtonPress-1>", x=1, y=1)
+                if presses == 2:
+                    send("<ButtonRelease-1>", x=1, y=1)
+                    send("<ButtonPress-1>", x=1, y=1)
+                    self.assertEqual(grid.selected_text(), "one")
+                grid.select_all()
+                send("<B1-Motion>", x=2 * grid.cw, y=1)
+                send("<ButtonRelease-1>", x=2 * grid.cw, y=1)
+                self.assertEqual(grid.selected_text(), "one two three")
+                send("<ButtonPress-1>", x=4 * grid.cw, y=1)
+                send("<B1-Motion>", x=5 * grid.cw, y=1)
+                send("<ButtonRelease-1>", x=5 * grid.cw, y=1)
+                self.assertEqual(grid.selected_text(), "tw")
+
+    @unittest.skipIf(UNMAPPED, "requires a mapped surface")
+    def test_blocked_shortcuts(self):
+        from unittest.mock import patch
+        with Terminal(cols=32, rows=6) as terminal, view(terminal) as (window, grid):
+            sent = []
+            grid.on_input = sent.append
+            grid.feed(b"one two three\r\n" * 12)
+            grid.canvas.focus_force()
+            window.update()
+            grid.select_at(0, 0, start=True, word=True)
+            keys = [f"<Command-{key}>" if grid._aqua else f"<Control-Shift-{key.upper()}>"
+                    for key in "acv"]
+            keys += ["<Shift-Prior>", "<Shift-Next>", "<Control-a>", "<KeyPress-x>"]
+            with patch.object(grid, "clipboard_get", return_value="paste") as read, \
+                    patch.object(grid, "clipboard_clear") as clear, \
+                    patch.object(grid, "clipboard_append") as write, patch.object(grid, "scroll_by") as scroll:
+                for state in ("_menu_open", "_confirming", "detached"):
+                    if state == "detached":
+                        grid.detach()
+                    else:
+                        setattr(grid, state, True)
+                    for key in keys:
+                        grid.canvas.event_generate(key)
+                    self.assertEqual(grid.selected_text(), "one")
+                    self.assertFalse(sent)
+                    read.assert_not_called()
+                    clear.assert_not_called()
+                    write.assert_not_called()
+                    scroll.assert_not_called()
+                    if state != "detached":
+                        setattr(grid, state, False)
+
+    @unittest.skipIf(UNMAPPED, "requires a mapped surface")
     def test_activation_and_menu(self):
         import tkinter as tk
         from unittest.mock import patch

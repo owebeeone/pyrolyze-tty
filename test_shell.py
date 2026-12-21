@@ -34,6 +34,68 @@ def enter(grid, command):
 
 
 class ShellTest(unittest.TestCase):
+    def test_native_context_policies(self):
+        from PySide6.QtCore import QPoint, QTimer
+        from PySide6.QtGui import QContextMenuEvent
+        app = QApplication.instance() or QApplication([])
+        events = []
+
+        class NativeGrid(TerminalWidget):
+            def contextMenuEvent(self, event):
+                events.append(event.pos())
+
+        with Terminal(cols=18, rows=5) as terminal:
+            grid = NativeGrid(terminal)
+            grid.show()
+            point = QPoint(25, 25)
+
+            def context():
+                QTest.mouseClick(grid, Qt.MouseButton.RightButton, pos=point)
+                app.sendEvent(grid, QContextMenuEvent(QContextMenuEvent.Reason.Mouse,
+                                                      point, grid.mapToGlobal(point)))
+
+            try:
+                context()
+                self.assertEqual(events, [point])
+                grid.setContextMenuPolicy(Qt.ContextMenuPolicy.ActionsContextMenu)
+                grid.addAction("Native")
+
+                def close_menu():
+                    menu = app.activePopupWidget()
+                    if menu:
+                        events.append(menu.actions()[0].text())
+                        menu.close()
+
+                QTimer.singleShot(50, grid, close_menu)
+                context()
+                self.assertEqual(events, [point, "Native"])
+            finally:
+                grid.detach()
+                grid.close()
+
+    def test_select_all_ends_drag(self):
+        from PySide6.QtCore import QPoint
+        app = QApplication.instance() or QApplication([])
+        with Terminal(cols=18, rows=5) as terminal:
+            grid = TerminalWidget(terminal)
+            grid.show()
+            grid.feed(b"one two three")
+            start, end = QPoint(25, 25), QPoint(25 + 2 * grid.cw, 25)
+            try:
+                for press in (QTest.mousePress, QTest.mouseDClick):
+                    press(grid, Qt.MouseButton.LeftButton, pos=start)
+                    grid.select_all()
+                    QTest.mouseMove(grid, end)
+                    QTest.mouseRelease(grid, Qt.MouseButton.LeftButton, pos=end)
+                    self.assertEqual(grid.selected_text(), "one two three")
+                    QTest.mousePress(grid, Qt.MouseButton.LeftButton, pos=start)
+                    QTest.mouseMove(grid, end)
+                    QTest.mouseRelease(grid, Qt.MouseButton.LeftButton, pos=end)
+                    self.assertEqual(grid.selected_text(), "one")
+            finally:
+                grid.detach()
+                grid.close()
+
     def test_activation_and_menu(self):
         from unittest.mock import patch
         from PySide6.QtCore import QPoint

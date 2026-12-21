@@ -48,8 +48,6 @@ class Popup:
         grid = self.grid
         if grid._attached and not grid._menu_open:
             self.cancel()
-            grid._dragging = False
-            grid.activate()
             self._post(event.x_root, event.y_root, monotonic() + 0.5)
         return "break"
 
@@ -80,11 +78,3 @@ class Popup:
         self.grid = grid
         grid.canvas.bind("<FocusOut>", self.cancel, add="+")
         grid.canvas.bind("<Deactivate>", self.cancel, add="+")
-        trigger = "<<ContextMenu>>" if self.window.event_info("<<ContextMenu>>") else (
-            "<Button-2>" if grid._aqua else "<Button-3>"
-        )
-        for surface in (grid.canvas, grid):
-            surface.bind(trigger, self.popup)
-            if grid._aqua:
-                surface.bind("<Control-Button-1>", self.popup)
-                surface.bind("<Control-Double-Button-1>", self.popup)
