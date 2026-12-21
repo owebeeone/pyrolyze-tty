@@ -12,7 +12,19 @@ def replacement_text(chord):
 
 
 class Input(Controlled):
+    search = None
+    _click = None
+
+    def use_search(self, session, *, owned=False):
+        if self.search and self.search is not session:
+            self.search.close() if self._owns_search else self.search.unbind()
+        self.search, self._owns_search = session, owned
+        session.view = self
+        session.projection = None
+
     def _start_input(self):
+        from .search import Search
+        self.use_search(Search(self.terminal), owned=True)
         self._encoders = Encoders(self.terminal)
         self._held = {}
         self._pointer = None
@@ -20,12 +32,16 @@ class Input(Controlled):
         self._replace_handle(None, None, Config())
 
     def _stop_input(self):
+        if self.search:
+            self.search.close() if self._owns_search else self.search.unbind()
+            self.search = None
         self._replace_handle(None, None, Config())
         encoders, self._encoders = self._encoders, None
         encoders.close()
         self.choose_theme = self.on_scale_changed = None
 
     def retire_input(self):
+        self._click = None
         self._epoch += 1
         epoch = self._epoch
         held, self._held = self._held, {}
@@ -112,7 +128,7 @@ class Input(Controlled):
         if self._pointer and self._pointer[0] and self._pointer[0] != self._encoders.mouse_mode():
             self.cancel_pointer()
 
-    def pointer_press(self, button, x, y, mods, *, physical=None):
+    def pointer_press(self, button, x, y, mods, *, physical=None, word=False):
         """True consumes the press, including cancellation during dispatch."""
         epoch = self._epoch
         self.cancel_pointer()
@@ -126,6 +142,14 @@ class Input(Controlled):
             return True
         self._physical_button = button if physical is None else physical
         self._pointer = (mode, button, x, y, mods)
+        self._click = None
+        if not mode and self.search and not word and button in (1,2):
+            gesture = "context" if button==2 else "click"
+            target = self.search.target(x,y,gesture)
+            if target and button == 2:
+                return self.search.interact(target,gesture,mods,(x,y))
+            if target:
+                self._click = (target,mods,(x,y),self.search.projection)
         if mode:
             self._report("press", button, x, y, mods)
         return bool(mode)
@@ -137,6 +161,15 @@ class Input(Controlled):
             self._dragging = False
             if mode:
                 self._report("release", button, x, y, mods)
+            elif self._click and self.search.target(x,y,'click') is self._click[0]:
+                click = self._click
+                def activate():
+                    if self._click is click and self._attached:
+                        self._click = None
+                        item, mask, point, bounds = click
+                        if self.search.projection == bounds:
+                            self.search.interact(item,"click",mask,point)
+                self.delay_click(activate)
 
     def pointer_move(self, x, y, mods):
         if not self._attached:
@@ -147,7 +180,11 @@ class Input(Controlled):
                 self._pointer = (mode, button, x, y, mods)
                 self._report("motion", button, x, y, mods)
             elif self._dragging:
+                if self._click and self.search.target(x,y,"click") is not self._click[0]:
+                    self._click = None
                 self.select_at(x, y)
+                if self.selection():
+                    self._click = None
         elif not mods & SHIFT and self._inside(x, y) and self.terminal.mode(1003):
             self._report("motion", None, x, y, mods)
 

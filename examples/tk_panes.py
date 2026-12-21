@@ -3,7 +3,7 @@
 from grip_pyrolyze import use_grip
 from pyrolyze.api import keyed, mount, pyrolyze, use_effect
 from pyrolyze_tk.generated_library import TkinterUiLibrary as Tk
-from panes_ui import CONFIG, COPY, FOCUS, OFFSET, RESETS, SCALES
+from panes_ui import PLAN, SEARCH, CONFIG, COPY, FOCUS, OFFSET, RESETS, SCALES
 
 
 @pyrolyze
@@ -16,11 +16,17 @@ def pane_view(pane):
     offset = use_grip(OFFSET, pane.context)
     use_effect(lambda: pane.configure(config), deps=(pane, config))
     title = f"{pane.name} · row {offset + 1} · {'focused' if focused else 'inactive'}"
+    plan = use_grip(PLAN, pane.context)
+    use_effect(lambda: pane.apply_plan(plan), deps=(pane, plan))
+    results = use_grip(SEARCH, pane.context)
+    if results:
+        title += f" · {sum(s.count for s in results)} matches"
     title += f" · {layout:.0%} · font {font:g}"
     with Tk.CTtkFrame():
         Tk.CTtkLabel(text=title)
         with Tk.CTtkFrame():
             with mount(Tk.mounts.pack(side="left")):
+                Tk.CTtkButton(text="Find", on_command=pane.find)
                 Tk.CTtkButton(text="Select All", on_command=pane.select_all)
                 Tk.CTtkButton(text="Copy", state="normal" if can_copy else "disabled",
                                on_command=pane.copy)

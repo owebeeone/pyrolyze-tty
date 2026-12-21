@@ -8,9 +8,13 @@ from . import Terminal
 from .controller import Action, Config
 from .core import LIGHT, DARK
 from .transport import open_port
+from .search import Desk, Search
 
 TOOL = "pyrolyze.tty.terminal"
 SESSION = "pyrolyze.tty.session"
+SEARCH = "pyrolyze.tty.search"
+MATCH = "pyrolyze.tty.match"
+RULE = "pyrolyze.tty.rule"
 BACKGROUND_KEY = "pyrolyze.tty.background"
 BACKGROUNDS = {"light": "#ffffff", "dark": "#17191e", "gyldan": "#090e15", "solar": "#fff8e5"}
 
@@ -18,7 +22,7 @@ BACKGROUNDS = {"light": "#ffffff", "dark": "#17191e", "gyldan": "#090e15", "sola
 class Shell:
     """The Gryth binding owns the process and VT state across view remounts."""
 
-    def __init__(self, seed):
+    def __init__(self, seed, desk):
         self.stack = ExitStack()
         self.terminal = self.stack.enter_context(Terminal(cols=80, rows=24))
         self.port = self.grid = self.handle = None
@@ -26,6 +30,8 @@ class Shell:
         self.timer = None
         self.preferences = None
         self.name = f"Terminal {seed.id}"
+        self.search = Search(self.terminal, self.name, desk)
+        self.stack.callback(self.search.close)
         seed.cleanup(self.close)
 
     def attach(self, grid, tab):
@@ -35,11 +41,17 @@ class Shell:
             self.port = self.stack.enter_context(open_port(self.terminal.size))
             tab.atoms[tab.keys.TITLE].set(self.name)
         self.grid = grid
+        grid.use_search(self.search)
+        self.search.focus = lambda: tab.desk.focus(tab.id)
         self.terminal.on_reply(self.send)
         grid.on_resize = self.resize
 
         def receive(event):
-            if event.kind == "request" and self.grid is grid:
+            if self.grid is not grid:
+                return
+            if event.kind in self.search_taps:
+                self.search_taps[event.kind].set(event.value if event.kind == "search" else event)
+            elif event.kind == "request":
                 if event.value.action == Action.THEME:
                     tab.desk.update_appearance(theme=event.value.argument)
                 else:
@@ -79,6 +91,10 @@ class Shell:
         if self.closed or self.finished:
             return
         try:
+            if self.search.busy():
+                if not self.closed:
+                    self.port.flush()
+                return
             data = self.port.poll()
         except OSError:
             self.finished = True
@@ -87,7 +103,7 @@ class Shell:
             self.finished = True
             data = b"\r\n[Shell exited. Close this tab or open another terminal.]\r\n"
         if data:
-            target = self.grid if self.grid is not None else self.terminal
+            target = self.grid if self.grid is not None else self.search
             target.feed(data)
 
     def detach(self, grid):
@@ -108,9 +124,14 @@ class Shell:
             self.stack.close()
 
 
-def _seed(seed):
+def _seed(seed, desk):
     from grip_core import create_atom_value_tap
-    return (create_atom_value_tap(seed.keys.key(SESSION), initial=Shell(seed)),)
+    shell = Shell(seed, desk)
+    shell.search_taps = {
+        kind: create_atom_value_tap(seed.keys.key(key), initial=value)
+        for kind, key, value in (("search", SEARCH, ()), ("match", MATCH, ()), ("rule", RULE, ()))
+    }
+    return (create_atom_value_tap(seed.keys.key(SESSION), initial=shell), *shell.search_taps.values())
 
 
 def plugin(keys):
@@ -118,6 +139,7 @@ def plugin(keys):
     from gryth import Command, Plugin, ThemeColor, Tool, ToolLink
     from .gryth_view import terminal_tab
 
+    desk = Desk()
     return Plugin(
         keys.plugin("pyrolyze.tty"),
         theme_colors={BACKGROUND_KEY: ThemeColor(
@@ -126,7 +148,7 @@ def plugin(keys):
                                  "dark": DARK.foreground, "gyldan": DARK.foreground},
         )},
         tools={TOOL: Tool("Terminal", {"qt6": terminal_tab, "tk": terminal_tab},
-                          default_size=(760, 480), tab_taps=_seed)},
+                          default_size=(760, 480), tab_taps=lambda seed: _seed(seed, desk))},
         commands={"pyrolyze.tty.new": Command("New Terminal", lambda app: app.open(ToolLink(TOOL)))},
     )
 

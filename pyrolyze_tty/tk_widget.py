@@ -84,6 +84,7 @@ class TkTerminalWidget(tk.Frame, NativeGeometry, Viewport):
         self.bind("<Configure>", lambda event: self.request_resize(event.width, event.height))
         self.bind("<Destroy>", lambda event: self.detach())
         self._repeat = Repeat()
+        self._search_timer = self._click_timer = None
         self._start_input()
         terminal.on_reply(self._send)
         self.refresh()
@@ -144,6 +145,27 @@ class TkTerminalWidget(tk.Frame, NativeGeometry, Viewport):
             mods |= SUPER
         return mods
 
+    def wake_search(self):
+        def tick():
+            self._search_timer = None
+            if self._attached:
+                self.search.tick()
+        if self._search_timer is None:
+            self._search_timer = self.after(8,tick)
+
+    def delay_click(self, callback):
+        if self._click_timer:
+            self.after_cancel(self._click_timer)
+        self._click_timer = self.after(500,callback)
+
+    def copy_address(self, text):
+        self.clipboard_clear()
+        self.clipboard_append(text)
+
+    def open_address(self, text):
+        import webbrowser
+        return webbrowser.open(text)
+
     def _activate_press(self):
         epoch = self._epoch
         self.activate()
@@ -179,7 +201,7 @@ class TkTerminalWidget(tk.Frame, NativeGeometry, Viewport):
             self.popup.cancel()
         if not self._activate_press():
             return "break"
-        if self.pointer_press(1, event.x, event.y, self._mods(event), physical=event.num):
+        if self.pointer_press(1, event.x, event.y, self._mods(event), physical=event.num, word=word):
             return "break"
         self._dragging = True
         self.select_at(event.x, event.y, start=True, word=word)
@@ -319,6 +341,8 @@ class TkTerminalWidget(tk.Frame, NativeGeometry, Viewport):
         canvas = self.canvas
         canvas.place(x=self.padding, y=self.padding, width=cols * self.cw, height=rows * self.ch)
         cells, cursor = snapshot(self.terminal, self.theme)
+        if self.search:
+            cells = self.search.project(cells, self.scroll_state)
         canvas.delete("all")
         for x, y, _, _, bg, _ in cells:
             if bg != self.theme.background:
@@ -328,6 +352,16 @@ class TkTerminalWidget(tk.Frame, NativeGeometry, Viewport):
             if text and text != " ":
                 canvas.create_text(x * self.cw, y * self.ch + self.metrics.spacing // 2, anchor="nw", text=text,
                                    font=self.bold if bold else self.normal, fill=fg, tags="glyph")
+        if self.search:
+            for x,y,fg in self.search.underlines:
+                canvas.create_line(x*self.cw,(y+1)*self.ch-2,(x+1)*self.cw,(y+1)*self.ch-2,
+                                   fill=fg or self.theme.foreground,tags="glyph")
+            for y,a,b in self.search.outlines:
+                canvas.create_rectangle(a*self.cw,y*self.ch,b*self.cw-1,(y+1)*self.ch-1,
+                                        outline=self.theme.cursor,tags="outline")
+            if self.search.diagnostic:
+                canvas.create_text(2,rows*self.ch-2,anchor="sw",text=self.search.diagnostic,
+                                   fill=self.theme.foreground,tags="glyph")
         self.cursor = cursor
         self._draw_cursor()
 
@@ -356,6 +390,7 @@ class TkTerminalWidget(tk.Frame, NativeGeometry, Viewport):
             canvas.create_rectangle(x, y, x + width, y + self.ch, fill=self.theme.selection,
                                     outline="", tags="selection")
         canvas.tag_raise("glyph")
+        canvas.tag_raise("outline")
         canvas.tag_raise("cursor")
         canvas.delete("failure")
         if self.resize_error:
@@ -366,6 +401,9 @@ class TkTerminalWidget(tk.Frame, NativeGeometry, Viewport):
         if self._attached:
             self._attached = False
             self._repeat.stop()
+            for timer in (self._search_timer,self._click_timer):
+                if timer:
+                    self.after_cancel(timer)
             self._stop_input()
             for sequence, command in self._context_commands.items():
                 self.unbind_class(self._context_tag, sequence)

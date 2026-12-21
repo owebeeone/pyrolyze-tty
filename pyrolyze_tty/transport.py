@@ -20,8 +20,8 @@ class Port:
     def send(self, data):
         self.pending.extend(self.encode(data))
 
-    def poll(self):
-        """Return bytes, or None once the final output has drained."""
+    def flush(self):
+        """Keep input flowing even between search batches."""
         if self.pending:
             try:
                 count = self.write(self.pending)
@@ -32,6 +32,10 @@ class Port:
                 count = 0
             if count:
                 del self.pending[:count]
+
+    def poll(self):
+        """Return bytes, or None once the final output has drained."""
+        self.flush()
         return self.read()
 
 

@@ -8,6 +8,7 @@ from itertools import count
 from types import MappingProxyType
 
 from .core import ResizeMode
+from .search import Hit
 from .geometry import ScaleState, valid_scales
 from .encoding import ALT, CTRL, KEYS, SHIFT, SUPER
 
@@ -17,6 +18,15 @@ _UNSHIFTED = str.maketrans("!@#$%^&*()_+{}|:\"<>?~", "1234567890-=[]\\;',./`")
 
 
 class Action(Enum):
+    FIND = auto()
+    HIDE_FIND = auto()
+    NEXT_MATCH = auto()
+    PREVIOUS_MATCH = auto()
+    SET_TERMS = auto()
+    SET_RULES = auto()
+    CLEAR_SEARCH = auto()
+    REVEAL = auto()
+    MENU_CHOICE = auto()
     COPY = auto()
     PASTE = auto()
     SELECT_ALL = auto()
@@ -50,7 +60,7 @@ class Result(Enum):
 @dataclass(frozen=True)
 class Command:
     action: Action
-    argument: str | int | ResizeMode | None = None
+    argument: str | int | ResizeMode | Hit | tuple | None = None
 
 
 @dataclass(frozen=True)
@@ -108,6 +118,16 @@ def _command(command):
     if not isinstance(command, Command) or not isinstance(command.action, Action):
         return False
     action, arg = command.action, command.argument
+    if action in (Action.SET_TERMS, Action.SET_RULES):
+        from .search import Term
+        from .rules import Rule
+        cls = Term if action == Action.SET_TERMS else Rule
+        return isinstance(arg,tuple) and all(isinstance(item,cls) for item in arg)
+    if action == Action.REVEAL:
+        return isinstance(arg, Hit)
+    if action == Action.MENU_CHOICE:
+        return (isinstance(arg, tuple) and len(arg)==2 and type(arg[0]) is int
+                and (arg[1] is None or _identifier(arg[1])))
     if action in (Action.SCROLL, Action.PAGE):
         return type(arg) is int
     if action == Action.FAMILY:
@@ -157,6 +177,7 @@ def _validate(config):
 def defaults():
     shortcut = SUPER if sys.platform == "darwin" else CTRL | SHIFT
     return {
+        Chord("F", shortcut): Command(Action.FIND),
         Chord("=", shortcut): Command(Action.FONT_INCREASE),
         Chord("-", shortcut): Command(Action.FONT_DECREASE),
         Chord("0", shortcut): Command(Action.FONT_RESET),
@@ -280,6 +301,10 @@ class Handle:
             _log.warning("Terminal action failed for %s", command.action.name)
             return Result.UNAVAILABLE
 
+    @property
+    def search(self):
+        return self.grid.search if self.grid else None
+
     def _execute(self, command):
         grid, action, arg = self.grid, command.action, command.argument
         if action in _SCALE_ACTIONS:
@@ -288,6 +313,31 @@ class Handle:
                 return Result.UNAVAILABLE
             prepared = grid._prepare_change(state, None)
             grid._commit_change(state, None, prepared)
+        elif action == Action.FIND:
+            from .find_ui import show_find
+            show_find(grid.search)
+        elif action == Action.HIDE_FIND:
+            grid.search.desk.hide()
+        elif action in (Action.SET_TERMS,Action.SET_RULES):
+            try:
+                if action == Action.SET_TERMS:
+                    grid.search.desk.configure(arg,[grid.search])
+                else:
+                    grid.search.set_rules(arg,grid.search.provider)
+            except (TypeError, ValueError):
+                return Result.INVALID
+        elif action == Action.CLEAR_SEARCH:
+            grid.search.desk.configure(())
+            if grid.search and grid.search.terms:
+                grid.search.configure(())
+        elif action in (Action.NEXT_MATCH, Action.PREVIOUS_MATCH):
+            if not grid.search.desk.step(1 if action == Action.NEXT_MATCH else -1):
+                return Result.UNAVAILABLE
+        elif action == Action.REVEAL:
+            if not grid.search.reveal(arg, focus=True):
+                return Result.STALE
+        elif action == Action.MENU_CHOICE:
+            return grid.search.choose(*arg)
         elif action == Action.COPY:
             if not grid.can_copy:
                 return Result.UNAVAILABLE
@@ -319,6 +369,8 @@ class Handle:
             self.grid._replace_handle(None, None, Config())
 
     def _invalidate(self):
+        if getattr(self.grid, "search", None):
+            self.grid.search.menu = None
         self._callback = self._reply = self.grid = None
         self._queue.clear()
         self._facts.clear()
@@ -424,7 +476,13 @@ class Controlled:
         return self._handle.request(command, source) if self._handle else Result.STALE
 
     def controller_facts(self):
-        return (("focus", self.owns_keyboard()), ("copy_available", self.can_copy),
+        search = getattr(self, "search", None)
+        extra = ()
+        if search and (search.terms or "search" in self._handle._facts):
+            extra = (("search", search.summary()),)
+        if search and (search.diagnostic or "rule_error" in self._handle._facts):
+            extra += (("rule_error", search.diagnostic),)
+        return extra + (("focus", self.owns_keyboard()), ("copy_available", self.can_copy),
                 ("viewport", self.scroll_state), ("scale", self.scales))
 
     def publish(self):

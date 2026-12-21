@@ -3,7 +3,7 @@
 from grip_pyrolyze import use_grip
 from pyrolyze.api import keyed, pyrolyze, use_effect
 from pyrolyze_qt6.generated_library import PySide6UiLibrary as Qt
-from panes_ui import CONFIG, COPY, FOCUS, OFFSET, RESETS, SCALES
+from panes_ui import PLAN, SEARCH, CONFIG, COPY, FOCUS, OFFSET, RESETS, SCALES
 
 
 @pyrolyze
@@ -16,11 +16,17 @@ def pane_view(pane):
     offset = use_grip(OFFSET, pane.context)
     use_effect(lambda: pane.configure(config), deps=(pane, config))
     title = f"{pane.name} · row {offset + 1} · {'focused' if focused else 'inactive'}"
+    plan = use_grip(PLAN, pane.context)
+    use_effect(lambda: pane.apply_plan(plan), deps=(pane, plan))
+    results = use_grip(SEARCH, pane.context)
+    if results:
+        title += f" · {sum(s.count for s in results)} matches"
     title += f" · {layout:.0%} · font {font:g}"
     with Qt.CQWidget():
         with Qt.CQVBoxLayout():
             Qt.CQLabel(text=title)
             with Qt.CQHBoxLayout():
+                Qt.CQPushButton(text="Find", on_clicked=pane.find)
                 Qt.CQPushButton(text="Select All", on_clicked=pane.select_all)
                 Qt.CQPushButton(text="Copy", enabled=can_copy, on_clicked=pane.copy)
                 Qt.CQPushButton(text="Theme (F2)", on_clicked=pane.toggle)

@@ -15,6 +15,7 @@ SCALE_ITEMS = (
     (Action.SCALE_INCREASE, "Increase Layout Scale"),
     (Action.SCALE_DECREASE, "Decrease Layout Scale"),
     (Action.SCALE_RESET, "Reset Layout Scale"),
+    (Action.FIND, "Find…"),
 )
 
 

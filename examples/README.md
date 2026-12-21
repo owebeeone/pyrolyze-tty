@@ -114,3 +114,101 @@ font scale 10 and 120% with font scale 12. Try a font shortcut in that pane
 first. The layout follows the new host setting while the font keeps its
 local override. Choose **Reset Font** to follow the latest host font again.
 The title shows both effective values. **Reset Layout** affects only spacing.
+
+## Search and text rules
+
+Run either terminal example and use **Find…** from the right-click menu.
+For two panes with predictable contents, use the GRIP example above. Add
+`line`, then `Test`, choose **All terminals** and switch between **Selected
+term** and **All terms**. The terminal name, local occurrence and combined
+position identify the active match. A click selects the match after the
+double-click interval so a double-click can still select a word.
+
+### Drive search from the host
+
+A bound controller handle exposes its session through `handle.search`.
+Use the owning UI thread. Both panes below share one desk, as in
+[the GRIP example](panes_ui.py). A GRIP input changes the target set and
+queries. Neither a Find window nor a simulated keystroke is needed.
+
+```python
+from panes_ui import PLAN, SEARCH
+from pyrolyze_tty.controller import Action, Command
+from pyrolyze_tty.search import SearchPlan, Term
+
+build, test = panes
+terms = (Term("rows", "line", "#ffd76a"), Term("suite", "Test", "#85dfc9"))
+plan = SearchPlan(terms, (build.search.id, test.search.id))
+build.taps[PLAN].set(plan)
+```
+
+Read the following in a later UI callback after the search fact arrives.
+Each summary contains the term, status, current hit, count, generation
+and revision. Counts stay provisional while the status is `searching`.
+Edit a failed query or submit it again to retry.
+
+```python
+summary = test.taps[SEARCH].get()
+page = test.search.page("rows", offset=0, limit=10)
+if len(page) >= 7:
+    test.handle.execute(Command(Action.REVEAL, page[6]))
+    test.handle.execute(Command(Action.NEXT_MATCH))
+```
+
+In Gryth, read the tab's `SESSION` tap for the shell and use
+`shell.search.desk.apply(plan)`. The plugin exposes `SEARCH` summaries
+and the latest `MATCH` and `RULE` events in each tab context. An activation
+carries the hit and local total. Its spans are zero-based
+`(retained_row, start_column, exclusive_end)` tuples. Check for
+`Result.STALE` after output, resize, query changes, rebind or close.
+Get a fresh page before acting again. A detached tab retains its session.
+A replacement tab has a new ID.
+
+For one terminal, submit `Command(Action.SET_TERMS, terms)`. For several,
+use one `SearchPlan` with unique term IDs and the selected session IDs.
+Edit or remove a term by replacing the collection. Set `desk.active` to
+a term ID or `desk.all_terms = True` for combined navigation. Results
+follow pane registration order, then row, column and configured term
+order. Use `FIND`, `HIDE_FIND`, `NEXT_MATCH`, `PREVIOUS_MATCH` and
+`CLEAR_SEARCH` as one-shot actions. Send commands through the live handle
+once per user gesture. Keep raw terminal bytes outside GRIP.
+
+### Register a source-location menu
+
+This example replaces the built-in rules on one session. The host supplies
+`show_location` and decides which paths its application may access.
+
+```python
+from pyrolyze_tty.rules import Rule, Style
+
+location = Rule("source", "regex", r"(?P<path>src/[\w/.-]+):(?P<line>\d+)",
+                Style(foreground="#2997da", underline=True), ("context",))
+
+def actions(info):
+    fields = dict(info.named)
+    return {"inspect": ("Inspect location",
+                        lambda: show_location(fields["path"], int(fields["line"])))}
+
+handle.search.set_rules((location,), actions)
+```
+
+Right-click `src/main.py:42` to request the menu. The host receives a
+`rule` event with the rule ID, text, captures, destination, range, gesture,
+modifiers, grid-relative pixel coordinates and one-use token. The provider
+returns trusted action IDs mapped to labels and callbacks. An empty mapping
+lets the usual context menu handle the click. The menu sends a fresh
+`MENU_CHOICE` with `(token, action_id)` or `(token, None)` for dismissal.
+Expired choices cannot run a callback. Treat all terminal data as untrusted.
+
+Use `set_rules(())` to disable detection and `set_rules(DEFAULT_RULES)`
+from `pyrolyze_tty.rules` to restore web links and OSC 8. A literal rule
+can supply styling alone. Earlier rules win per style attribute. Search
+highlights overlay rules without modifying terminal contents.
+
+Regex rules use Python syntax and an isolated worker. Guard executable
+startup with `if __name__ == "__main__"` when using them. Limits are 4 KiB
+per pattern, 64 KiB per logical line, 256 matches per rule per line,
+100 ms per worker request after startup, 256 KiB per reply and 64 KiB of
+captures per activation. A timed-out rule stays disabled until resubmitted.
+The widget and `rule_error` controller fact report failures. The built-in
+web links and Find work without that worker or GRIP.

@@ -47,6 +47,20 @@ class HostedPanesTest(unittest.TestCase):
             focus(a)
             focus(b)
             until(lambda: not a.taps[FOCUS].get())
+            from panes_ui import MATCH, PLAN, SEARCH
+            from pyrolyze_tty.search import SearchPlan, Term
+            desk = a.search.desk
+            terms = (Term("line", "line"), Term("test", "Test"))
+            a.taps[PLAN].set(SearchPlan(terms, (a.search.id, b.search.id)))
+            until(lambda: all(len(p.taps[SEARCH].get()) == 2 and
+                              p.taps[SEARCH].get()[0].count == 50 for p in panes))
+            self.assertTrue(b.search.reveal(b.search.page("line")[6]))
+            until(lambda: bool(b.taps[MATCH].get()))
+            self.assertEqual(b.taps[MATCH].get().value[0].ordinal,7)
+            self.assertEqual(b.handle.execute(Command(Action.NEXT_MATCH)),Result.APPLIED)
+            self.assertEqual(b.taps[MATCH].get().value[0].ordinal,8)
+            desk.configure(())
+            b.grid.scroll_to(b.grid.scroll_state.bottom)
             old_offset = a.taps[OFFSET].get()
             b.grid.scroll_to(0)
             until(lambda: b.taps[OFFSET].get() == 0)

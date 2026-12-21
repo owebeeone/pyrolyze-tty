@@ -1,5 +1,5 @@
 """Shared viewport, selection and clipboard encoding for both native views."""
-from functools import wraps
+from functools import partial, wraps
 from typing import NamedTuple
 
 from ghostty._ffi import GhosttyError, check, ffi, lib, union_fn
@@ -106,6 +106,8 @@ class Viewport(Input):
 
     def _mutate(self, operation, *args):
         """Track selection endpoints through one Ghostty write or reflow."""
+        if self.search:
+            operation = partial(self.search.mutate, operation)
         if self._selection_anchor is None:
             operation(*args)
             return

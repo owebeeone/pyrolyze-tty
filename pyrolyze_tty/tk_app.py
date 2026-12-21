@@ -57,6 +57,10 @@ def session(shell=None, *, theme="dark"):
                 nonlocal job, failure
                 job = None
                 try:
+                    if grid.search.busy():
+                        port.flush()
+                        job = window.after(12, pump)
+                        return
                     data = port.poll()
                     if data is None:
                         window.quit()

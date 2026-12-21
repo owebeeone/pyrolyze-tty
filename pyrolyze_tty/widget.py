@@ -86,6 +86,8 @@ class Grid(QWidget, NativeGeometry, Viewport):
         if not self._attached:
             return
         self.cells, self.cursor = snapshot(self.terminal, self.theme)
+        if self.search:
+            self.cells = self.search.project(self.cells, self.scroll_state)
         self.refresh_selection()
         if self.on_scroll:
             self.on_scroll(self.scroll_state)
@@ -119,6 +121,15 @@ class Grid(QWidget, NativeGeometry, Viewport):
                     painter.setFont(font)
                     painter.setPen(QColor(fg))
                     painter.drawText(x * self.cw, y * self.ch + self.baseline, text)
+            if self.search:
+                for x,y,fg in getattr(self.search, "underlines", ()):
+                    painter.fillRect(x*self.cw,(y+1)*self.ch-2,self.cw,1,QColor(fg or self.theme.foreground))
+                for y,a,b in getattr(self.search, "outlines", ()):
+                    painter.setPen(QColor(self.theme.cursor))
+                    painter.drawRect(a*self.cw,y*self.ch,(b-a)*self.cw-1,self.ch-1)
+                if self.search.diagnostic:
+                    painter.setPen(QColor(self.theme.foreground))
+                    painter.drawText(2,self.height()-2*self.padding-3,self.search.diagnostic)
             if self.cursor is not None:
                 x, y = self.cursor
                 color = QColor(self.theme.cursor)
@@ -164,7 +175,11 @@ class TerminalWidget(Grid):
         self._release_timer = QTimer(self)
         self._release_timer.setSingleShot(True)
         self._release_timer.timeout.connect(self._finish_release)
+        self._search_timer = QTimer(self)
+        self._search_timer.setSingleShot(True)
+        self._search_timer.timeout.connect(lambda: self.search.tick() if self._attached else None)
         self._start_input()
+        self.refresh()
         terminal.on_reply(self._send)
 
     def set_theme(self, theme):
@@ -178,6 +193,21 @@ class TerminalWidget(Grid):
                 and not QApplication.activePopupWidget()
                 and QApplication.applicationState() == Qt.ApplicationState.ApplicationActive
                 and (QApplication.platformName() != "cocoa" or application_active()))
+
+    def wake_search(self):
+        if not self._search_timer.isActive():
+            self._search_timer.start(8)
+
+    def delay_click(self, callback):
+        QTimer.singleShot(QApplication.doubleClickInterval(),self,callback)
+
+    def copy_address(self, text):
+        QApplication.clipboard().setText(text)
+
+    def open_address(self, text):
+        from PySide6.QtCore import QUrl
+        from PySide6.QtGui import QDesktopServices
+        return QDesktopServices.openUrl(QUrl(text,QUrl.ParsingMode.StrictMode))
 
     def _application_changed(self, state):
         if not self._attached:
@@ -265,7 +295,7 @@ class TerminalWidget(Grid):
             self._activate()
             if not self._attached or epoch != self._epoch:
                 return
-            if self.pointer_press(button, x, y, mods, physical=event.button()):
+            if self.pointer_press(button, x, y, mods, physical=event.button(), word=word):
                 self._context_press = button == 2
                 return
         if button == 2:
@@ -364,6 +394,7 @@ class TerminalWidget(Grid):
         self._attached = False
         self._repeat.stop()
         self._release_timer.stop()
+        self._search_timer.stop()
         self._stop_input()
         self.cancel_context()
         if self._popup:

@@ -6,8 +6,13 @@ from grip_core import Grok, create_atom_value_tap
 from grip_pyrolyze import GRIP_DEFAULT_REGISTRY, define_grip, install_grip_session
 
 from pyrolyze_tty import Terminal
+from pyrolyze_tty.search import Desk, Search, SearchPlan
 from pyrolyze_tty.controller import Action, Chord, Command, Config, HostAction
 
+PLAN = define_grip("tty.example.search_plan", value_type=SearchPlan)
+SEARCH = define_grip("tty.example.search", ())
+MATCH = define_grip("tty.example.match", ())
+RULE = define_grip("tty.example.rule", ())
 CONFIG = define_grip("tty.example.config", value_type=Config)
 FOCUS = define_grip("tty.example.focus", False)
 COPY = define_grip("tty.example.copy", False)
@@ -17,8 +22,9 @@ OFFSET = define_grip("tty.example.offset", 0)
 
 
 class Pane:
-    def __init__(self, grok, name, terminal):
+    def __init__(self, grok, name, terminal, desk):
         self.name = name
+        self.search = Search(terminal,name,desk)
         self.terminal = terminal
         self.context = grok.main_presentation_context.get_or_create_child_context(name)
         self.handle = None
@@ -26,14 +32,21 @@ class Pane:
         self.config = Config(theme="dark", host_action_ids=frozenset({"toggle"}),
                              mappings=((Chord("F2"), HostAction("toggle")),))
         self.taps = {}
-        for key, initial in ((CONFIG, self.config), (FOCUS, False), (COPY, False),
+        for key, initial in ((PLAN, SearchPlan((), ())), (SEARCH, ()), (MATCH, ()), (RULE, ()),
+                             (CONFIG, self.config), (FOCUS, False), (COPY, False),
                              (OFFSET, 0), (SCALES, (1.0, 10.0)), (RESETS, (False, False))):
             tap = create_atom_value_tap(key, initial=initial)
             self.context.register_tap(tap)
             self.taps[key] = tap
 
     def receive(self, event):
-        if event.kind == "request":
+        if event.kind == "search":
+            self.taps[SEARCH].set(event.value)
+        elif event.kind == "match":
+            self.taps[MATCH].set(event)
+        elif event.kind == "rule":
+            self.taps[RULE].set(event)
+        elif event.kind == "request":
             if isinstance(event.value, HostAction):
                 self.toggle()
             else:
@@ -68,6 +81,13 @@ class Pane:
         if self.handle is not None:
             self.handle.configure(config)
 
+    def apply_plan(self, plan):
+        if plan.targets:
+            self.search.desk.apply(plan)
+
+    def find(self):
+        self.handle.execute(Command(Action.FIND))
+
     def select_all(self):
         self.handle.execute(Command(Action.SELECT_ALL))
 
@@ -80,6 +100,8 @@ class Pane:
 
     def attach(self, grid):
         self.grid = grid
+        grid.use_search(self.search)
+        self.search.focus = grid.activate if hasattr(grid,"canvas") else grid._activate
         grid.on_scale_changed = self.refresh_resets
         self.handle = grid.bind_controller(self.name, self.receive, self.config)
 
@@ -104,6 +126,7 @@ class Pane:
 
     def close(self):
         self.detach()
+        self.search.close()
         for tap in self.taps.values():
             self.context.unregister_tap(tap)
 
@@ -113,10 +136,11 @@ def mounted_panes(backend):
     grok = Grok(GRIP_DEFAULT_REGISTRY)
     with ExitStack() as stack:
         panes = []
+        desk = Desk()
         for name in ("Build", "Test"):
             terminal = stack.enter_context(Terminal(cols=36, rows=12))
             terminal.feed(b"".join(f"{name} line {n:02}\r\n".encode() for n in range(1, 51)))
-            pane = Pane(grok, name, terminal)
+            pane = Pane(grok, name, terminal, desk)
             panes.append(pane)
             stack.callback(pane.close)
         if backend == "tk":

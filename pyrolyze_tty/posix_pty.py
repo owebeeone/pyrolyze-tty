@@ -3,7 +3,7 @@ import os
 import termios
 from contextlib import contextmanager
 
-from PySide6.QtCore import QSocketNotifier
+from PySide6.QtCore import QSocketNotifier, QTimer
 
 from .posix_session import read_output, spawn
 
@@ -14,6 +14,9 @@ class Transport:
         self.fd = fd
         self.reader = QSocketNotifier(fd, QSocketNotifier.Type.Read, grid)
         self.reader.activated.connect(self.receive)
+        self.resume = QTimer(grid)
+        self.resume.setSingleShot(True)
+        self.resume.timeout.connect(lambda: self.reader.setEnabled(True))
         self.writer = QSocketNotifier(fd, QSocketNotifier.Type.Write, grid)
         self.writer.setEnabled(False)
         self.writer.activated.connect(self.flush_input)
@@ -25,6 +28,10 @@ class Transport:
         termios.tcsetwinsize(self.fd, (rows, cols))
 
     def receive(self):
+        if self.grid.search and self.grid.search.busy():
+            self.reader.setEnabled(False)
+            self.resume.start(8)
+            return
         data, eof = read_output(self.fd)
         if data:
             self.grid.feed(data)
@@ -49,6 +56,7 @@ class Transport:
         self.writer.setEnabled(bool(self.pending))
 
     def close(self):
+        self.resume.stop()
         self.grid.input_bytes.disconnect(self.send)
         self.grid.on_resize = None
         self.reader.setEnabled(False)

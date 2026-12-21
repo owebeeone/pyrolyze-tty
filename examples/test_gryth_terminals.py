@@ -156,6 +156,11 @@ class GrythTest(unittest.TestCase):
             self.assertIsNot(c.port.child, old)
             b.grid.request(Command(Action.FONT_DECREASE))
             self.assertEqual(b.grid.scales.font_scale, 11.5)
+            from pyrolyze_tty.search import Term
+            searches = a.search.desk
+            searches.configure((Term("answer", "559"),), [a.search,b.search])
+            until(lambda: bool(b.search.page("answer")))
+            self.assertTrue(searches.step(focus=False))
             desk.workbench.detach(second)
             until(lambda: desk.host.captions and ready(b))
             check_edges(b.grid)
@@ -163,6 +168,8 @@ class GrythTest(unittest.TestCase):
             until(lambda: not desk.host.captions and ready(b))
             check_edges(b.grid)
             self.assertEqual(b.grid.scales.font_scale, 11.5)
+            until(lambda: b.search.summary()[0].ordinal == 1)
+            searches.configure(())
             desk.update_appearance(font_scale=13)
             until(lambda: c.grid.scales.font_scale == 13)
             self.assertEqual(b.grid.scales.font_scale, 11.5)

@@ -26,6 +26,28 @@ For a desktop with multiple live shells, see the
 [Gryth terminal plugin](examples/README.md#multiple-live-shells-in-gryth).
 It opens two independent terminals, supports more tabs and follows Gryth Settings.
 
+## Find text and inspect links
+
+Choose **Find…** from the terminal menu or press **Command-F** on macOS
+and **Ctrl+Shift+F** elsewhere. Enter goes forward and Shift-Enter goes
+back. Click a highlighted occurrence to see its number. **+** adds another
+term with an independent highlight color. Choose **All terms** to step
+through them together. In Gryth, **All terminals** includes the open
+terminals at the time you make that choice. Reselect it to include new tabs.
+
+**Escape** or **Close** hides Find and keeps the highlights. **Clear all**
+removes the search. Ghostty searches retained history and live rows on
+the active screen. Literal matches ignore ASCII case, respect non-ASCII
+case, span soft wraps and stop at hard line breaks. Counts can change
+while output arrives, the grid reflows or old lines leave history.
+
+Click or right-click an underlined HTTP(S) link to inspect the actual
+destination, including links with a different displayed label. Choose
+**Copy Link Address** or **Open Link** explicitly. Ordinary selection
+copies the label. Hold Shift for local mouse handling when an application
+has requested mouse events. See the [host API](examples/README.md#search-and-text-rules)
+for GRIP control, highlight rules and application menus.
+
 ## Install and run
 
 Choose a frontend when installing. A bare install provides the core only.
@@ -254,10 +276,13 @@ transport modules for the nonblocking PTY and Windows helper examples.
 
 ```sh
 uv build
+python -m unittest -v test_search
 # Tk extra, with a display
 python -m unittest -v test_tk
+python examples/test_search_ui.py tk
 # Qt extra
 QT_QPA_PLATFORM=offscreen python -m unittest -v test_probe test_shell test_viewport test_controller test_transport_input
+python examples/test_search_ui.py qt
 python demo.py | QT_QPA_PLATFORM=offscreen pyrolyze-tty-render --png capture.png
 ```
 

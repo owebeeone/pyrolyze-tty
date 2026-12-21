@@ -42,6 +42,8 @@ class ConPTY:
         return self.returncode
 
     def drain(self):
+        if self.grid.search and self.grid.search.busy():
+            return
         data = bytes(self.process.readAllStandardOutput())
         if data:
             self.grid.feed(data)
