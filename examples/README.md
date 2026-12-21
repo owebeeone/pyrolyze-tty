@@ -23,22 +23,21 @@ a [popup adapter](../pyrolyze_tty/tk_popup.py) for native radio entries.
 ## Multiple live shells in Gryth
 
 Install the Gryth frontend you want in the same environment as the terminal
-package. From this repository with the workspace Gryth checkout alongside it,
-use either pair of commands.
+package. From this repository in the workspace, use either pair of commands.
 
 ```sh
-uv pip install ../pyrolyze-gryth '.[gryth-qt]'
+uv pip install --reinstall-package pyrolyze ../pyrolyze ../pyrolyze-gryth '.[gryth-qt]'
 pyrolyze-tty-gryth --backend qt6
 
-uv pip install ../pyrolyze-gryth '.[gryth-tk]'
+uv pip install --reinstall-package pyrolyze ../pyrolyze ../pyrolyze-gryth '.[gryth-tk]'
 pyrolyze-tty-gryth --backend tk
 ```
 
 The [example launcher](gryth_terminals.py) accepts the same arguments.
-Qt 6 is the default. Use the default transactional PyRolyze runtime.
-On macOS the optional direct runtime failed to mount a Qt Gryth desk
-containing only built-in Settings. That host issue can be reproduced
-without the TTY plugin.
+Qt 6 and the transactional runtime are the defaults. To try Direct Mode,
+set `PYROLYZE_RUNTIME_MODE=direct` before launching either backend. Use the
+workspace core as shown above. The published PyRolyze 0.1.5 package lacks
+the Direct Mode fixes for mounting content and moving tabs between windows.
 
 The desk starts with two equal panes. Choose **New Terminal** for another
 shell. Each tab owns a local process, terminal buffer and GRIP context.
