@@ -12,6 +12,7 @@ from .encoding import ALT, CTRL, KEYS, SHIFT, SUPER
 
 _generations = count(1)
 _log = logging.getLogger(__name__)
+_UNSHIFTED = str.maketrans("!@#$%^&*()_+{}|:\"<>?~", "1234567890-=[]\\;',./`")
 
 
 class Action(Enum):
@@ -50,7 +51,8 @@ class Chord:
 
     def __post_init__(self):
         if isinstance(self.key, str) and len(self.key) == 1 and self.key.isascii():
-            object.__setattr__(self, "key", self.key.upper())
+            key = self.key.translate(_UNSHIFTED) if type(self.mods) is int and self.mods & SHIFT else self.key
+            object.__setattr__(self, "key", key.upper())
 
 
 @dataclass(frozen=True)
@@ -165,7 +167,7 @@ class Handle:
 
     def _queue_event(self, kind, value, source=None):
         event = Event(self.pane_id, self.generation, next(self._serial), kind, value, source)
-        self._queue.append(event)
+        self._queue.append((event, self.grid._epoch))
 
     def publish(self):
         if not self._callback or self.grid is None:
@@ -182,7 +184,7 @@ class Handle:
         self._dispatching = True
         try:
             while self._queue and self.grid is not None:
-                event = self._queue.popleft()
+                event, self._reply_epoch = self._queue.popleft()
                 self._reply = event if event.kind == "request" else None
                 try:
                     self._callback(event)
@@ -202,7 +204,7 @@ class Handle:
         if config == self.config:
             return Result.APPLIED
         self._reply = None
-        self._queue = deque(event for event in self._queue if event.kind != "request")
+        self._queue = deque(item for item in self._queue if item[0].kind != "request")
         old = self.config
         self.config = config
         self.keymap = MappingProxyType(defaults() | dict(config.mappings))
@@ -234,6 +236,9 @@ class Handle:
             if request is not self._reply or request.value != command:
                 return Result.STALE
             self._reply = None
+            if (command == Command(Action.PASTE)
+                    and (self._reply_epoch != self.grid._epoch or not self.grid.owns_paste(request.source))):
+                return Result.STALE
         if not _command(command):
             return Result.INVALID
         try:
@@ -289,6 +294,7 @@ class Controlled:
 
     choose_theme = None
     _handle = None
+    _view_changing = False
 
     def bind_controller(self, pane_id, on_event, config=Config()):
         if not _identifier(pane_id) or not callable(on_event) or not _validate(config):
@@ -311,6 +317,9 @@ class Controlled:
         handle.publish()
         return handle
 
+    def owns_paste(self, source):
+        return self.owns_keyboard()
+
     def dismiss_menu(self):
         """Native adapters close an open menu when its binding ends."""
 
@@ -325,5 +334,5 @@ class Controlled:
                 ("viewport", self.scroll_state))
 
     def publish(self):
-        if self._handle:
+        if self._handle and not self._view_changing:
             self._handle.publish()

@@ -6,6 +6,7 @@ from PySide6.QtGui import QColor, QFontDatabase, QFontMetrics, QPainter
 from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import QApplication, QMessageBox, QWidget
 
+from ._repeat import Repeat
 from ._activation import application_active
 from .controller import ALT, CTRL, SHIFT, SUPER, Chord
 from .viewport import Viewport, paste_bytes
@@ -78,10 +79,12 @@ class Grid(QWidget, Viewport):
         self.update()
 
     def refresh(self):
+        if not self._attached:
+            return
         self.cells, self.cursor = snapshot(self.terminal, self.theme)
+        self.refresh_selection()
         if self.on_scroll:
             self.on_scroll(self.scroll_state)
-        self.refresh_selection()
         self.publish()
 
     def refresh_selection(self):
@@ -99,6 +102,8 @@ class Grid(QWidget, Viewport):
         """Hook for an attached transport."""
 
     def paintEvent(self, event):
+        if not self._attached:
+            return  # A queued update may outlive the caller-owned terminal.
         with QPainter(self) as painter:
             painter.fillRect(self.rect(), self.padding_color)
             painter.translate(self.padding, self.padding)
@@ -153,6 +158,10 @@ class TerminalWidget(Grid):
         self._resize_timer.timeout.connect(self.apply_size)
         self.setMouseTracking(True)
         self.setAttribute(Qt.WidgetAttribute.WA_InputMethodEnabled)
+        self._repeat = Repeat()
+        self._release_timer = QTimer(self)
+        self._release_timer.setSingleShot(True)
+        self._release_timer.timeout.connect(self._finish_release)
         self._start_input()
         terminal.on_reply(self._send)
 
@@ -248,11 +257,10 @@ class TerminalWidget(Grid):
         if sys.platform == "darwin" and button == 1 and mods & CTRL:
             button = 2
             mods &= ~CTRL
-        self._pressed_button = button
         x, y = self._point(event)
         if self._inside(x, y):
             self._activate()
-            if self.pointer_press(button, x, y, mods):
+            if self.pointer_press(button, x, y, mods, physical=event.button()):
                 self._context_press = button == 2
                 return
         if button == 2:
@@ -269,7 +277,7 @@ class TerminalWidget(Grid):
         self.pointer_move(*self._point(event), _mods(event))
 
     def mouseReleaseEvent(self, event):
-        self.pointer_release(getattr(self, "_pressed_button", None), *self._point(event), _mods(event))
+        self.pointer_release(event.button(), *self._point(event), _mods(event))
 
     def wheelEvent(self, event):
         delta = event.pixelDelta().y() or event.angleDelta().y()
@@ -283,6 +291,9 @@ class TerminalWidget(Grid):
 
     def paste(self):
         self.paste_action()
+
+    def owns_paste(self, source):
+        return self.owns_keyboard() or (source == "menu" and self._popup is not None and self.isActiveWindow())
 
     def paste_action(self):
         owner = self._handle
@@ -305,13 +316,14 @@ class TerminalWidget(Grid):
                 if self._attached:
                     self.update()
 
+        epoch = self._epoch
+        focused = self.hasFocus()
         text = QApplication.clipboard().text()
-        if self._handle is not owner:
+        if self._handle is not owner or epoch != self._epoch or (focused and not self.hasFocus()):
             return False
         data = paste_bytes(self.terminal, text, confirm)
         if data and self._handle is owner:
-            self._user_input(data)
-            return True
+            return self._user_input(data)
         return False
 
     def _send(self, data):
@@ -319,6 +331,8 @@ class TerminalWidget(Grid):
         self.input_bytes.emit(data)
 
     def resizeEvent(self, event):
+        if not self._attached:
+            return
         # Read the latest bounds on each tick, even during continuous drags.
         if self.resize_mode is ResizeMode.PAUSE or not self._resize_timer.isActive():
             self._resize_timer.start(self.resize_mode.delay)
@@ -331,6 +345,8 @@ class TerminalWidget(Grid):
         if not self._attached:
             return
         self._attached = False
+        self._repeat.stop()
+        self._release_timer.stop()
         self._stop_input()
         self.cancel_context()
         if self._popup:
@@ -339,18 +355,42 @@ class TerminalWidget(Grid):
         self._resize_timer.stop()
         self.terminal.on_reply(None)
 
+    def _finish_release(self):
+        self._release_timer.stop()
+        physical, _, epoch = self._pending_key
+        if self._attached and epoch == self._epoch:
+            self.key_input(physical, None, release=True)
+
+    def _x_repeat(self, event, physical):
+        # X11 may split an unmarked auto-repeat pair across event loop turns.
+        # Both native events carry the same keycode and server timestamp.
+        press = event.type() == event.Type.KeyPress
+        if self._release_timer.isActive():
+            if press and self._pending_key[:2] == (physical, event.timestamp()):
+                self._release_timer.stop()
+                return True
+            self._finish_release()
+        if not press:
+            self._pending_key = physical, event.timestamp(), self._epoch
+            self._release_timer.start(5)
+            return True
+        return False
+
     def event(self, event):
         kind = event.type()
         if kind == event.Type.ContextMenu and self._context_press and event.reason() == event.Reason.Mouse:
             self._context_press = False
             return True
         if kind in (event.Type.FocusIn, event.Type.FocusOut, event.Type.WindowActivate,
-                    event.Type.WindowDeactivate, event.Type.Hide) and hasattr(self, "_attached"):
+                    event.Type.WindowDeactivate, event.Type.Hide) and hasattr(self, "_repeat"):
             if kind in (event.Type.FocusOut, event.Type.WindowDeactivate, event.Type.Hide):
                 self.cancel_context()
                 if self._attached:
+                    self._repeat.stop()
                     self.retire_input()
-            elif self._context:
+            elif kind == event.Type.FocusIn and self._attached:
+                self._repeat.start()
+            if self._context:
                 QTimer.singleShot(0, self, self._post_context)
             self.update()
             self.publish()
@@ -371,7 +411,12 @@ class TerminalWidget(Grid):
                 if kind == event.Type.KeyPress:
                     self._user_input(text.encode())
             else:
-                self.key_input(physical, chord, text, repeat=event.isAutoRepeat(),
+                repeat = event.isAutoRepeat()
+                if event.timestamp() and QApplication.platformName() == "xcb" and not repeat:
+                    repeat = self._x_repeat(event, physical)
+                if kind == event.Type.KeyPress:
+                    repeat |= self._repeat.consume(event.nativeVirtualKey())
+                self.key_input(physical, chord, text, repeat=repeat,
                                release=kind == event.Type.KeyRelease)
             return True
         return super().event(event)

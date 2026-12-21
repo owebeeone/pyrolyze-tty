@@ -1,4 +1,5 @@
 """Shared viewport, selection and clipboard encoding for both native views."""
+from functools import wraps
 from typing import NamedTuple
 
 from ghostty._ffi import GhosttyError, check, ffi, lib, union_fn
@@ -62,9 +63,30 @@ def paste_bytes(terminal, text, confirm):
         data, len(data), bracketed, buf, size, out), "paste")
 
 
+def _view_change(operation):
+    """Finish the outermost mutation before calling observers that may dispose the terminal."""
+    @wraps(operation)
+    def change(self, *args, **kwargs):
+        if self._view_changing:
+            return operation(self, *args, **kwargs)
+        previous = self.can_copy
+        self._view_changing = True
+        try:
+            result = operation(self, *args, **kwargs)
+        finally:
+            self._view_changing = False
+        if self._attached and self.can_copy != previous and self.on_copy_available:
+            self.on_copy_available(self.can_copy)
+        if self._attached:
+            self.publish()
+        return result
+    return change
+
+
 class Viewport(Input):
     """Mixin for a widget with a terminal, cell metrics and refresh()."""
 
+    _attached = True  # Also used by the render-only view.
     _selection_anchor = None
     extent = None
     on_scroll = None
@@ -72,17 +94,13 @@ class Viewport(Input):
     can_copy = False
     _word_anchor = None
 
+    @_view_change
     def clear_selection(self):
         self._selection_anchor = self.extent = self._word_anchor = None
         self._update_copy()
-        self.publish()
 
     def _update_copy(self):
-        available = bool(self.selected_text())
-        if self.can_copy != available:
-            self.can_copy = available
-            if self.on_copy_available:
-                self.on_copy_available(available)
+        self.can_copy = bool(self.selected_text())
 
     def _mutate(self, operation, *args):
         """Track selection endpoints through one Ghostty write or reflow."""
@@ -125,6 +143,7 @@ class Viewport(Input):
         if self.selected_text() != before:
             self.clear_selection()
 
+    @_view_change
     def resize_grid(self, width, height, notify):
         cols = max(1, (width - 2 * PADDING) // self.cw)
         rows = max(1, (height - 2 * PADDING) // self.ch)
@@ -134,12 +153,14 @@ class Viewport(Input):
         notify(cols, rows)
         return True
 
+    @_view_change
     def feed(self, data: bytes):
         """Apply output bytes on the GUI thread, then redraw the viewport."""
         self._mutate(self.terminal.feed, data)
         if self._handle:
             self.check_pointer_mode()
-        self.refresh()
+        if self._attached:
+            self.refresh()
 
     def _word_at(self, point):
         row, col = point
@@ -179,6 +200,7 @@ class Viewport(Input):
     def scroll_by(self, rows):
         self.scroll_to(self.scroll_state.offset + rows)
 
+    @_view_change
     def follow_input(self):
         state = self.scroll_state
         had_selection = self._selection_anchor is not None
@@ -188,6 +210,7 @@ class Viewport(Input):
         elif had_selection:
             self.refresh()
 
+    @_view_change
     def select_all(self):
         """Select the active screen including retained history, without scrolling."""
         self._dragging = False
@@ -201,8 +224,8 @@ class Viewport(Input):
         if not rows or not cols or not self.can_copy:
             self.clear_selection()
         self.refresh_selection()
-        self.publish()
 
+    @_view_change
     def select_at(self, x, y, *, start=False, word=False):
         cols, rows = self.terminal.size
         if not start and self._selection_anchor is None:
@@ -223,7 +246,6 @@ class Viewport(Input):
             self._selection_anchor, self.extent = bounds
             self.refresh_selection()
             self._update_copy()
-            self.publish()
 
     def selection(self):
         if self._selection_anchor is None or self.extent is None:

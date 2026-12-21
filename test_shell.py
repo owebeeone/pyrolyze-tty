@@ -34,6 +34,78 @@ def enter(grid, command):
 
 
 class ShellTest(unittest.TestCase):
+    def test_input_ownership(self):
+        from unittest.mock import patch
+        from PySide6.QtCore import QEvent, QPoint
+        from PySide6.QtGui import QKeyEvent
+        from pyrolyze_tty.controller import SHIFT, Action, Chord, Command, Config, HostAction, Result
+        app = QApplication.instance() or QApplication([])
+        with Terminal(cols=24, rows=6) as terminal:
+            grid = TerminalWidget(terminal)
+            grid.show()
+            grid.activateWindow()
+            grid.setFocus()
+            sent, requests, replies = [], [], []
+            grid.input_bytes.connect(sent.append)
+            build = HostAction("build")
+            config = Config(host_action_ids=frozenset({"build"}),
+                            mappings=((Chord("1", SHIFT), build), (Chord("/", SHIFT), build)))
+
+            def receive(event):
+                if event.kind == "request":
+                    requests.append(event.value)
+                    if event.value == Command(Action.PASTE):
+                        grid.clearFocus()
+                        grid.setFocus()
+                        replies.append(handle.execute(event.value, request=event))
+
+            def punctuation():
+                for key, text in ((Qt.Key.Key_Exclam, "!"), (Qt.Key.Key_Question, "?")):
+                    for kind in (QEvent.Type.KeyPress, QEvent.Type.KeyRelease):
+                        app.sendEvent(grid, QKeyEvent(kind, key, Qt.KeyboardModifier.ShiftModifier, text))
+
+            try:
+                wait_until(grid.owns_keyboard)
+                handle = grid.bind_controller("B", receive, config)
+                release = QKeyEvent(QEvent.Type.KeyRelease, Qt.Key.Key_1, Qt.KeyboardModifier.NoModifier)
+                press = QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_1, Qt.KeyboardModifier.NoModifier)
+                for event in (release, press):
+                    event.setTimestamp(120)
+                    self.assertTrue(grid._x_repeat(event, 9))
+                press.setTimestamp(140)
+                self.assertFalse(grid._x_repeat(press, 9))
+                punctuation()
+                self.assertEqual(requests, [build, build])
+                self.assertFalse(sent)
+                handle.configure(Config())
+                punctuation()
+                self.assertEqual(sent, [b"!", b"?"])
+                sent.clear()
+                with patch.object(QApplication, "clipboard") as clipboard:
+                    for source in ("shortcut", "menu"):
+                        grid.request(Command(Action.PASTE), source)
+                    self.assertEqual(replies, [Result.STALE, Result.STALE])
+                    clipboard.assert_not_called()
+                    clipboard.return_value.text.side_effect = lambda: grid.clearFocus() or "cancel"
+                    handle.execute(Command(Action.PASTE))
+                    self.assertFalse(sent)
+                    clipboard.return_value.text.side_effect = lambda: "independent"
+                    handle.execute(Command(Action.PASTE))
+                    self.assertEqual(sent, [b"independent"])
+                sent.clear()
+                grid.feed(b"\x1b[?1002h\x1b[?1006h")
+                point = QPoint(25, 25)
+                for button in (Qt.MouseButton.LeftButton, Qt.MouseButton.RightButton):
+                    QTest.mousePress(grid, button, pos=point)
+                QTest.mouseRelease(grid, Qt.MouseButton.LeftButton, pos=point)
+                QTest.mouseMove(grid, QPoint(25 + grid.cw, 25))
+                QTest.mouseRelease(grid, Qt.MouseButton.RightButton, pos=point)
+                self.assertEqual(sent, [b"\x1b[<0;1;1M", b"\x1b[<0;1;1m", b"\x1b[<2;1;1M",
+                                        b"\x1b[<34;2;1M", b"\x1b[<2;1;1m"])
+            finally:
+                grid.detach()
+                grid.close()
+
     def test_controller_input(self):
         from unittest.mock import patch
         from PySide6.QtCore import QPoint, QEvent

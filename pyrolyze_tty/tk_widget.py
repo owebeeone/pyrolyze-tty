@@ -2,13 +2,19 @@
 import tkinter as tk
 from tkinter import font, messagebox
 
+from ._repeat import Repeat
 from ._activation import application_active, aqua_key_repeat
 from .controller import ALT, CTRL, SHIFT, SUPER, Chord
 from .viewport import Viewport, paste_bytes
 from .core import BACKGROUND, DARK, MARGIN, resolve_theme, PADDING, ResizeMode, snapshot
 
 
-_KEY_NAMES = {"Return": "Enter", "KP_Enter": "Enter", "BackSpace": "Backspace",
+_KEY_NAMES = {"exclam": "!", "at": "@", "numbersign": "#", "dollar": "$", "percent": "%",
+              "asciicircum": "^", "ampersand": "&", "asterisk": "*", "parenleft": "(",
+              "parenright": ")", "underscore": "_", "braceleft": "{", "braceright": "}",
+              "bar": "|", "colon": ":", "quotedbl": '"', "less": "<", "greater": ">",
+              "question": "?", "asciitilde": "~",
+              "Return": "Enter", "KP_Enter": "Enter", "BackSpace": "Backspace",
               "Prior": "PageUp", "Next": "PageDown", "ISO_Left_Tab": "Tab",
               "equal": "=", "plus": "=", "+": "=", "minus": "-", "space": " ",
               "comma": ",", "period": ".", "slash": "/", "backslash": "\\",
@@ -81,6 +87,7 @@ class TkTerminalWidget(tk.Frame, Viewport):
         self.canvas.bind("<KeyRelease>", self._key_release)
         self.bind("<Configure>", lambda event: self.request_resize(event.width, event.height))
         self.bind("<Destroy>", lambda event: self.detach())
+        self._repeat = Repeat()
         self._start_input()
         terminal.on_reply(self._send)
         self.refresh()
@@ -111,7 +118,10 @@ class TkTerminalWidget(tk.Frame, Viewport):
     def _focus_changed(self, event):
         if self._attached:
             if event.type in (tk.EventType.FocusOut, tk.EventType.Deactivate):
+                self._repeat.stop()
                 self.retire_input()
+            elif event.type == tk.EventType.FocusIn:
+                self._repeat.start()
             self._draw_cursor()
             self.publish()
 
@@ -131,7 +141,8 @@ class TkTerminalWidget(tk.Frame, Viewport):
         mods = SHIFT if state & 1 else 0
         if state & 4:
             mods |= CTRL
-        if state & (0x20000 | (16 if self._aqua else 8)):
+        # Mod1 is Num Lock on Windows. Its Alt flag is separate.
+        if state & (16 if self._aqua else 8 if self._x11 else 0x20000):
             mods |= ALT
         if state & (8 if self._aqua else 64):
             mods |= SUPER
@@ -140,11 +151,11 @@ class TkTerminalWidget(tk.Frame, Viewport):
     def _middle_press(self, event):
         if self._accepts_input():
             self.activate()
-            self.pointer_press(3, event.x, event.y, self._mods(event))
+            self.pointer_press(3, event.x, event.y, self._mods(event), physical=event.num)
 
     def _release(self, event):
         if self._pointer:
-            self.pointer_release(self._pointer[1], event.x, event.y, self._mods(event))
+            self.pointer_release(event.num, event.x, event.y, self._mods(event))
 
     def _context_press(self, event):
         if not self._accepts_input():
@@ -154,7 +165,7 @@ class TkTerminalWidget(tk.Frame, Viewport):
         mods = self._mods(event)
         if self._aqua and event.num == 1:
             mods &= ~CTRL
-        if event.widget is self.canvas and self.pointer_press(2, event.x, event.y, mods):
+        if event.widget is self.canvas and self.pointer_press(2, event.x, event.y, mods, physical=event.num):
             return "break"
         if hasattr(self, "popup"):
             return self.popup.popup(event)
@@ -166,7 +177,7 @@ class TkTerminalWidget(tk.Frame, Viewport):
         if hasattr(self, "popup"):
             self.popup.cancel()
         self.activate()
-        if self.pointer_press(1, event.x, event.y, self._mods(event)):
+        if self.pointer_press(1, event.x, event.y, self._mods(event), physical=event.num):
             return "break"
         self._dragging = True
         self.select_at(event.x, event.y, start=True, word=word)
@@ -185,15 +196,21 @@ class TkTerminalWidget(tk.Frame, Viewport):
         self.paste_action()
         return "break"
 
+    def owns_paste(self, source):
+        return self.owns_keyboard() or (source == "menu" and self._menu_open and
+                                        self.focus_get() in (self.canvas, self.popup.widget))
+
     def paste_action(self):
         owner = self._handle
         if not owner or self._confirming:
             return False
+        epoch = self._epoch
+        focused = self.focus_get() is self.canvas
         try:
             text = self.clipboard_get()
         except tk.TclError:
             return False
-        if self._handle is not owner:
+        if self._handle is not owner or epoch != self._epoch or (focused and self.focus_get() is not self.canvas):
             return False
 
         def confirm():
@@ -211,8 +228,7 @@ class TkTerminalWidget(tk.Frame, Viewport):
 
         data = paste_bytes(self.terminal, text, confirm)
         if data and self._handle is owner:
-            self._user_input(data)
-            return True
+            return self._user_input(data)
         return False
 
     def _send(self, data):
@@ -240,7 +256,7 @@ class TkTerminalWidget(tk.Frame, Viewport):
         if self._accepts_input():
             self._pending_key = self._physical(event), event.time
             if self._x11 and event.time:
-                self._release_job = self.after_idle(self._finish_release)
+                self._release_job = self.after(5, self._finish_release)
             else:
                 self._finish_release()
         return "break"
@@ -259,6 +275,7 @@ class TkTerminalWidget(tk.Frame, Viewport):
         elif not self._x11 and event.time:
             native = aqua_key_repeat() if self._aqua else None
             repeat = physical in self._held if native is None else native
+            repeat |= self._repeat.consume(physical)
         mods = self._mods(event)
         name = _KEY_NAMES.get(event.keysym, event.keysym)
         text = event.char
@@ -309,6 +326,8 @@ class TkTerminalWidget(tk.Frame, Viewport):
             self.on_resize(cols, rows)
 
     def refresh(self):
+        if not self._attached:
+            return
         cols, rows = self.terminal.size
         canvas = self.canvas
         canvas.place(x=PADDING, y=PADDING, width=cols * self.cw, height=rows * self.ch)
@@ -325,9 +344,9 @@ class TkTerminalWidget(tk.Frame, Viewport):
         self.cursor = cursor
         self._draw_cursor()
 
+        self.refresh_selection()
         if self.on_scroll:
             self.on_scroll(self.scroll_state)
-        self.refresh_selection()
         self.publish()
 
     def _draw_cursor(self):
@@ -355,6 +374,7 @@ class TkTerminalWidget(tk.Frame, Viewport):
     def detach(self):
         if self._attached:
             self._attached = False
+            self._repeat.stop()
             self._stop_input()
             for sequence, command in self._context_commands.items():
                 self.unbind_class(self._context_tag, sequence)

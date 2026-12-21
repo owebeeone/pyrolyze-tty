@@ -21,15 +21,21 @@ class Input(Controlled):
 
     def _stop_input(self):
         self._replace_handle(None, None, Config())
-        self._encoders.close()
+        encoders, self._encoders = self._encoders, None
+        encoders.close()
         self.choose_theme = None
 
     def retire_input(self):
         self._epoch += 1
+        epoch = self._epoch
         held, self._held = self._held, {}
         self._dragging = False
         self.cancel_pointer()
         for key in held.values():
+            # A transport callback can detach or rebind while delivering an
+            # earlier release. Its native encoder may already have been freed.
+            if self._epoch != epoch or self._encoders is None:
+                return
             if isinstance(key, tuple):
                 data = self._encoders.key(*key, action="release")
                 if data:
@@ -41,6 +47,8 @@ class Input(Controlled):
             self.follow_input()
             if self._attached and self._handle is handle and self._epoch == epoch:
                 self._send(data)
+                return True
+        return False
 
     def key_input(self, physical, chord, text="", *, repeat=False, release=False):
         if not self._handle or not self._attached:
@@ -102,20 +110,21 @@ class Input(Controlled):
         if self._pointer and self._pointer[0] and self._pointer[0] != self._encoders.mouse_mode():
             self.cancel_pointer()
 
-    def pointer_press(self, button, x, y, mods):
+    def pointer_press(self, button, x, y, mods, *, physical=None):
         self.cancel_pointer()
         self._dragging = False
         if not self._attached or not self._inside(x, y):
             return False
         mode = None if mods & SHIFT else self._encoders.mouse_mode()
+        self._physical_button = button if physical is None else physical
         self._pointer = (mode, button, x, y, mods)
         if mode:
             self._report("press", button, x, y, mods)
         return bool(mode)
 
     def pointer_release(self, button, x, y, mods):
-        if self._pointer and self._pointer[1] == button:
-            mode = self._pointer[0]
+        if self._pointer and self._physical_button == button:
+            mode, button, *_ = self._pointer
             self._pointer = None
             self._dragging = False
             if mode:

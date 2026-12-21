@@ -344,6 +344,76 @@ class TkTest(unittest.TestCase):
             self.assertIn("#b9ca4a", colors)
 
     @unittest.skipIf(UNMAPPED, "requires a visible desktop for native Tk key events")
+    def test_input_ownership(self):
+        from unittest.mock import patch
+        from pyrolyze_tty.controller import SHIFT, Action, Chord, Command, Config, HostAction, Result
+        with Terminal(cols=32, rows=6) as terminal, view(terminal) as (window, grid):
+            window.update()
+            canvas = grid.canvas
+            canvas.focus_force()
+            window.update()
+            sent, requests, replies = [], [], []
+            grid.on_input = sent.append
+            build = HostAction("build")
+            config = Config(host_action_ids=frozenset({"build"}),
+                            mappings=((Chord("1", SHIFT), build), (Chord("/", SHIFT), build)))
+
+            def receive(event):
+                if event.kind == "request":
+                    requests.append(event.value)
+                    if event.value == Command(Action.PASTE):
+                        window.focus_set()
+                        window.update()
+                        canvas.focus_set()
+                        window.update()
+                        replies.append(handle.execute(event.value, request=event))
+
+            def punctuation():
+                for name in ("exclam", "question"):
+                    for kind in ("KeyPress", "KeyRelease"):
+                        canvas.event_generate(f"<Shift-{kind}-{name}>")
+
+            handle = grid.bind_controller("B", receive, config)
+            if window.tk.call("tk", "windowingsystem") == "win32":
+                from types import SimpleNamespace
+                self.assertEqual(grid._mods(SimpleNamespace(state=8)), 0)  # Num Lock
+                grid._repeat.last = (120, True)
+                self.assertTrue(grid._repeat.consume(120))
+                self.assertFalse(grid._repeat.consume(120))
+            punctuation()
+            self.assertEqual(requests, [build, build])
+            self.assertFalse(sent)
+            handle.configure(Config())
+            punctuation()
+            self.assertEqual(sent, [b"!", b"?"])
+            sent.clear()
+            with patch.object(grid, "clipboard_get") as clipboard:
+                for source in ("shortcut", "menu"):
+                    grid.request(Command(Action.PASTE), source)
+                self.assertEqual(replies, [Result.STALE, Result.STALE])
+                clipboard.assert_not_called()
+                clipboard.side_effect = lambda: window.focus_set() or "cancel"
+                handle.execute(Command(Action.PASTE))
+                self.assertFalse(sent)
+                clipboard.side_effect = lambda: "independent"
+                handle.execute(Command(Action.PASTE))
+                self.assertEqual(sent, [b"independent"])
+            sent.clear()
+            grid.feed(b"\x1b[?1002h\x1b[?1006h")
+            right = 2 if grid._middle == 3 else 3
+            for sequence in ("<Button-1>", f"<Button-{right}>", "<ButtonRelease-1>", "<ButtonRelease-4>"):
+                canvas.event_generate(sequence, x=1, y=1)
+            canvas.event_generate("<Motion>", x=grid.cw + 1, y=1)
+            canvas.event_generate(f"<ButtonRelease-{right}>", x=1, y=1)
+            self.assertEqual(sent, [b"\x1b[<0;1;1M", b"\x1b[<0;1;1m", b"\x1b[<2;1;1M",
+                                    b"\x1b[<34;2;1M", b"\x1b[<2;1;1m"])
+            if grid._aqua:
+                sent.clear()
+                canvas.event_generate("<Control-Button-1>", x=1, y=1)
+                canvas.event_generate("<ButtonRelease-1>", x=1, y=1)
+                self.assertEqual(sent, [b"\x1b[<2;1;1M", b"\x1b[<2;1;1m"])
+
+    @unittest.skipIf(UNMAPPED, "requires a visible desktop for native Tk key events")
     def test_controller_input(self):
         from unittest.mock import patch
         from pyrolyze_tty.controller import Action, Chord, Command, Config, HostAction, TrustedBytes

@@ -53,6 +53,64 @@ class ControllerTest(unittest.TestCase):
         self.addCleanup(pane.detach)
         return pane
 
+    def test_reentrant_disposal_during_releases(self):
+        from unittest.mock import patch
+        pane = self.pane
+        pane.feed(b"\x1b[>3u")
+        pane.key_input(1, Chord("Up"))
+        pane.key_input(2, Chord("Down"))
+        encoder = pane._encoders
+        outputs = []
+
+        def stop(data):
+            outputs.append(data)
+            pane.detach()
+
+        release = encoder.key
+
+        def checked_release(*args, **kwargs):
+            self.assertTrue(pane._attached)
+            return release(*args, **kwargs)
+
+        pane._send = stop
+        with patch.object(encoder, "key", side_effect=checked_release) as encode:
+            pane.retire_input()
+            self.assertEqual(encode.call_count, 1)
+        self.assertEqual(outputs, [b"\x1b[1;1:3A"])
+
+    def test_copy_observers_can_dispose_on_invalidation(self):
+        for kind in ("controller", "callback"):
+            for operation in ("key", "feed", "resize"):
+                with self.subTest(kind=kind, operation=operation):
+                    pane = self.new_pane()
+                    pane.feed(b"row\r\n" * 10)
+                    pane.scroll_to(0)
+                    pane.select_all()
+                    closed = []
+
+                    def dispose(available):
+                        if not available:
+                            closed.append(pane.scroll_state)
+                            pane.detach()
+                            pane.terminal.close()
+
+                    if kind == "controller":
+                        pane.bind_controller("B", lambda e: dispose(e.value) if e.kind == "copy_available" else None)
+                    else:
+                        pane.on_copy_available = dispose
+                    if operation == "key":
+                        pane.key_input(1, Chord("A"), "a")
+                        self.assertEqual(closed[0].offset, closed[0].bottom)
+                        self.assertFalse(pane.sent)
+                    elif operation == "feed":
+                        pane.feed(b"\x1b[3J")
+                    else:
+                        # Force the unavailable-ref path on reflow.
+                        from unittest.mock import patch
+                        with patch("pyrolyze_tty.viewport._position", return_value=None):
+                            pane.resize_grid(128, 128, lambda *_: self.assertTrue(pane._attached))
+                    self.assertEqual(len(closed), 1)
+
     def test_request_is_single_use_and_reentrant_facts_are_queued(self):
         p = self.pane
         events, replies = [], []
