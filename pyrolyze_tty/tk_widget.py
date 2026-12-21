@@ -98,7 +98,7 @@ class TkTerminalWidget(tk.Frame, NativeGeometry, Viewport):
 
     def set_theme(self, theme):
         self.theme = resolve_theme(theme)
-        self.configure(background=self.theme.margin)
+        self.configure(background=self.theme.margin if self.padding else self.theme.background)
         self.canvas.configure(background=self.theme.background)
         self.refresh()
 

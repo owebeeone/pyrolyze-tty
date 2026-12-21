@@ -60,12 +60,13 @@ class Metrics:
     baseline: int
 
     @classmethod
-    def measure(cls, state, measure_font):
+    def measure(cls, state, measure_font, *, pixels=None):
         layout, font = state.ticks
         # Each tick is 1/20 of the default. Round pixels half up.
         padding = (PADDING * layout + 10) // 20
         spacing = (4 * layout + 10) // 20
-        pixels = (17 * font + 10) // 20
+        if pixels is None:
+            pixels = (17 * font + 10) // 20
         native, width, height, ascent = measure_font(pixels)
         if width < 1 or height < 1:
             raise ValueError("Cannot measure terminal font")

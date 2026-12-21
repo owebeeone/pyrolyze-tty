@@ -16,13 +16,20 @@ dependencies = [
 
 [project.optional-dependencies]
 grip = ["grip-pyrolyze>=0.1.2,<0.2"]
+gryth = ["pyrolyze-gryth>=0.1.0,<0.2"]
+gryth-qt = ["pyrolyze-gryth[qt6]>=0.1.0,<0.2"]
+gryth-tk = ["pyrolyze-gryth[tk]>=0.1.0,<0.2"]
 qt = ["PySide6>=6.8,<7", "pyrolyze-qt6>=0.1.4,<0.2"]
 tk = ["pyrolyze-tk>=0.1.4,<0.2"]
 
 [project.scripts]
+pyrolyze-tty-gryth = "pyrolyze_tty.gryth_plugin:main"
 pyrolyze-tty = "pyrolyze_tty.app:main"
 pyrolyze-tty-render = "pyrolyze_tty.render:main"
 
 [tool.uv.build-backend]
 module-root = ""
 source-include = ["examples/**", "test_*.py", "demo.py", "app.py", "probe.py", "requirements.txt", "preview.png", "padding.png"]
+
+[project.entry-points."gryth.plugins"]
+terminal = "pyrolyze_tty.gryth_plugin:plugin"

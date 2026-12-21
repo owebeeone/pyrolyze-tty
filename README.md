@@ -22,6 +22,10 @@ available. The window stays put and the shell receives the new grid size.
 
 Compare the [runnable Tk and Qt examples](examples/README.md) and follow each window from its PyRolyze menu to the terminal renderer.
 
+For a desktop with multiple live shells, see the
+[Gryth terminal plugin](examples/README.md#multiple-live-shells-in-gryth).
+It opens two independent terminals, supports more tabs and follows Gryth Settings.
+
 ## Install and run
 
 Choose a frontend when installing. A bare install provides the core only.

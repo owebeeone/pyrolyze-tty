@@ -65,7 +65,8 @@ def terminal_view(surface, choose_theme):
     terminal_menu(menu, families, surface, choose_theme)
     with Tk.CTtkFrame():
         with mount(Tk.mounts.pack(side="right", fill="y")):
-            Tk.CTtkScrollbar(orient="vertical", command=surface.scroll, on_mount=surface.mount_bar)
+            Tk.CTtkScrollbar(orient="vertical", command=surface.scroll, on_mount=surface.mount_bar,
+                             on_unmount=surface.unmount_bar)
         with mount(Tk.mounts.pack(fill="both", expand=True)):
             Tk.CTtkFrame(on_mount=lambda frame: surface.attach(frame, menu), on_unmount=surface.detach)
 
@@ -76,6 +77,9 @@ def available_fonts(window):
 
 
 class TerminalSurface:
+    widget_type = TkTerminalWidget
+    unmount_bar = None
+
     def __init__(self, terminal, theme="dark"):
         self.theme = theme
         self.terminal = terminal
@@ -84,7 +88,7 @@ class TerminalSurface:
         self.window = store.host_app
 
     def attach(self, frame, menu):
-        self.grid = TkTerminalWidget(frame, self.terminal)
+        self.grid = self.widget_type(frame, self.terminal)
         self.grid.pack(fill="both", expand=True)
         menu.bind(self.grid)
         self.grid.popup = menu

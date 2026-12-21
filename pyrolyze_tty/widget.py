@@ -169,7 +169,7 @@ class TerminalWidget(Grid):
 
     def set_theme(self, theme):
         self.theme = resolve_theme(theme)
-        self.padding_color = QColor(self.theme.margin)
+        self.padding_color = QColor(self.theme.margin if self.padding else self.theme.background)
         self.refresh()
 
     def owns_keyboard(self):

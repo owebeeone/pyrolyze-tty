@@ -69,6 +69,7 @@ def color(spec, default):
 
 def snapshot(terminal, theme=DARK):
     # Copy while references are valid. No native grid refs survive a mutation.
+    light = theme._replace(background=LIGHT.background) == LIGHT
     cols, rows = terminal.size
     buf = ffi.new("uint32_t[32]")
     length = ffi.new("size_t *")
@@ -81,7 +82,7 @@ def snapshot(terminal, theme=DARK):
             text = "".join(chr(buf[i]) for i in range(length[0]))
             check(lib.ghostty_grid_ref_style(ref, style), "style")
             # Preserve explicit color pairs, extended indexes and true color.
-            if (theme == LIGHT and style.bg_color.tag == lib.GHOSTTY_STYLE_COLOR_NONE
+            if (light and style.bg_color.tag == lib.GHOSTTY_STYLE_COLOR_NONE
                     and style.fg_color.tag == lib.GHOSTTY_STYLE_COLOR_PALETTE
                     and style.fg_color.value.palette < len(LIGHT_ANSI)):
                 fg = LIGHT_ANSI[style.fg_color.value.palette]

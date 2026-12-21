@@ -20,6 +20,75 @@ Both examples use the same components as the installed app. PyRolyze
 mounts each surface and its menu. Qt exposes actions directly. Tk uses
 a [popup adapter](../pyrolyze_tty/tk_popup.py) for native radio entries.
 
+## Multiple live shells in Gryth
+
+Install the Gryth frontend you want in the same environment as the terminal
+package. From this repository with the workspace Gryth checkout alongside it,
+use either pair of commands.
+
+```sh
+uv pip install ../pyrolyze-gryth '.[gryth-qt]'
+pyrolyze-tty-gryth --backend qt6
+
+uv pip install ../pyrolyze-gryth '.[gryth-tk]'
+pyrolyze-tty-gryth --backend tk
+```
+
+The [example launcher](gryth_terminals.py) accepts the same arguments.
+Qt 6 is the default. Use the default transactional PyRolyze runtime.
+On macOS the optional direct runtime failed to mount a Qt Gryth desk
+containing only built-in Settings. That host issue can be reproduced
+without the TTY plugin.
+
+The desk starts with two equal panes. Choose **New Terminal** for another
+shell. Each tab owns a local process, terminal buffer and GRIP context.
+Try changing directories in one shell, then float and redock the tab.
+Closing it ends only that session. Typing `exit` leaves the output visible
+until you close the tab. The demo keeps the layout in memory.
+
+**Settings** supplies the initial light appearance, 100% layout and font
+scale 10. Terminals follow the palette's light or dark scheme. The Light
+and Dark commands in a terminal popup change the whole desk. Font family,
+font zoom, layout zoom and resize policy are per tab. Reset Font Size or
+Reset Layout Scale returns that axis to the current Gryth setting.
+
+Open **Settings → Plugin colors → Terminal background**, enter a color such
+as `#203040` and choose **Apply**. All terminals in this desk follow that
+theme's value, including floating tabs. **Reset** restores the plugin default.
+Graphite Light uses `#ffffff`, Graphite Dark `#17191e`, Gyldan Dark `#090e15`
+and Solarized Light `#fff8e5`. Explicit application backgrounds still take
+precedence. Choose a color that contrasts with the theme's foreground.
+The example is memory-only. A host with saved appearance settings keeps
+overrides between runs.
+
+The plugin uses Gryth’s shared vertical scrollbar and removes the standalone
+terminal inset. Its monospaced text follows Gryth body sizing, including both
+scale settings. For a 30 ms resize pause measured from the last drag movement,
+choose **Animations → Off**. Animated layout changes keep moving the pane
+after the pointer stops, restarting the timer.
+
+To embed the [plugin](../pyrolyze_tty/gryth_plugin.py) in another trusted
+Tk or Qt 6 desk, register the factory once and open the same tool repeatedly.
+
+```python
+from gryth import ToolLink
+from pyrolyze_tty.gryth_plugin import TOOL, plugin
+
+desk.add(plugin)
+desk.open(ToolLink(TOOL))
+desk.open(ToolLink(TOOL))
+```
+
+For installed plugin discovery, the entry point is `terminal` in
+`gryth.plugins` from `pyrolyze-tty`. Approve a specific installed version.
+Each mounted terminal starts a local shell with the application's privileges.
+Do not restore untrusted links into a shell-enabled desk.
+
+Run `python examples/test_gryth_terminals.py qt6` or
+`python examples/test_gryth_terminals.py tk` in a separate process.
+The test opens three shells, changes settings, floats and docks a tab,
+checks independent output and verifies shutdown. Tk needs a display.
+
 ## Two GRIP-controlled panes
 
 Install the optional GRIP bridge alongside either toolkit. For example,

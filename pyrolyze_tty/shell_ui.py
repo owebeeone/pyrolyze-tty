@@ -67,6 +67,8 @@ def terminal_view(surface, choose_theme):
 
 
 class TerminalSurface:
+    widget_type = TerminalWidget
+
     def __init__(self, terminal, theme="dark"):
         self.theme = theme
         self.terminal = terminal
@@ -76,7 +78,7 @@ class TerminalSurface:
         # Only PyRolyze children belong in the reconciled horizontal layout.
         layout = QVBoxLayout(container)
         layout.setContentsMargins(0, 0, 0, 0)
-        self.grid = TerminalWidget(self.terminal)
+        self.grid = self.widget_type(self.terminal)
         layout.addWidget(self.grid)
         self.grid.set_theme(self.theme)
         self.grid.setContextMenuPolicy(NativeQt.ContextMenuPolicy.CustomContextMenu)
