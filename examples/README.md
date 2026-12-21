@@ -19,3 +19,22 @@ updates every 40 or 100 ms. Type `exit` to end each local shell.
 Both examples use the same components as the installed app. PyRolyze
 mounts each surface and its menu. Qt exposes actions directly. Tk uses
 a [popup adapter](../pyrolyze_tty/tk_popup.py) for native radio entries.
+
+## Two GRIP-controlled panes
+
+Install the optional GRIP bridge alongside either toolkit. For example,
+run `uv pip install '.[qt,grip]'` then `python examples/grip_panes.py qt`.
+Use `.[tk,grip]` and `python examples/grip_panes.py tk` for Tk.
+
+These are terminal replays with synthetic Build and Test output. They do
+not start shells. Select a word or choose Select All, then compare the
+Copy buttons. Move focus between panes, scroll and press F2 to change the
+focused pane's theme. Each pane has its own GRIP child context. Only the
+explicit Copy action writes the clipboard.
+
+[The model](panes_ui.py) registers input taps and responds to terminal
+events. The [Tk](tk_panes.py) and [Qt](qt_panes.py) components read those
+taps with `use_grip` and apply settings after rendering. The controller
+carries facts and individual requests. No terminal text enters the taps.
+Run `python examples/test_grip_panes.py tk` or
+`python examples/test_grip_panes.py qt` for the integration test.

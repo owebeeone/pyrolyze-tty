@@ -5,6 +5,7 @@ from ghostty._ffi import GhosttyError, check, ffi, lib, union_fn
 from ghostty.core import init_sized, read_bytes
 
 from .core import PADDING
+from .input import Input
 
 # Follow the binding's GhosttyPointS convention. ABI-mode CFFI cannot pass
 # the native union by value. The ROW variant occupies the first size_t.
@@ -61,7 +62,7 @@ def paste_bytes(terminal, text, confirm):
         data, len(data), bracketed, buf, size, out), "paste")
 
 
-class Viewport:
+class Viewport(Input):
     """Mixin for a widget with a terminal, cell metrics and refresh()."""
 
     _selection_anchor = None
@@ -74,6 +75,7 @@ class Viewport:
     def clear_selection(self):
         self._selection_anchor = self.extent = self._word_anchor = None
         self._update_copy()
+        self.publish()
 
     def _update_copy(self):
         available = bool(self.selected_text())
@@ -93,29 +95,26 @@ class Viewport:
         # reversing direction. Borrow no native handles across GUI events.
         points = (self._selection_anchor, self.extent, *(self._word_anchor or ()))
         refs = {}
+        moved = None
         try:
-            for cell in points:
-                if cell is not None and cell not in refs:
-                    try:
-                        refs[cell] = _track_cell(self.terminal, cell)
-                    except GhosttyError:
-                        self.clear_selection()
-                        operation(*args)
-                        return
-            operation(*args)
-            if screen != self.terminal.get("active_screen", "GhosttyTerminalScreen"):
-                self.clear_selection()
-                return
             try:
-                moved = {cell: _position(ref) for cell, ref in refs.items()}
+                for cell in points:
+                    if cell is not None and cell not in refs:
+                        refs[cell] = _track_cell(self.terminal, cell)
             except GhosttyError:
-                self.clear_selection()
-                return
+                operation(*args)
+            else:
+                operation(*args)
+                if screen == self.terminal.get("active_screen", "GhosttyTerminalScreen"):
+                    try:
+                        moved = {cell: _position(ref) for cell, ref in refs.items()}
+                    except GhosttyError:
+                        pass
         finally:
             for ref in refs.values():
                 lib.ghostty_tracked_grid_ref_free(ref)
 
-        if None in moved.values():
+        if moved is None or None in moved.values():
             self.clear_selection()
             return
         self._selection_anchor = moved[self._selection_anchor]
@@ -138,6 +137,8 @@ class Viewport:
     def feed(self, data: bytes):
         """Apply output bytes on the GUI thread, then redraw the viewport."""
         self._mutate(self.terminal.feed, data)
+        if self._handle:
+            self.check_pointer_mode()
         self.refresh()
 
     def _word_at(self, point):
@@ -200,6 +201,7 @@ class Viewport:
         if not rows or not cols or not self.can_copy:
             self.clear_selection()
         self.refresh_selection()
+        self.publish()
 
     def select_at(self, x, y, *, start=False, word=False):
         cols, rows = self.terminal.size
@@ -221,6 +223,7 @@ class Viewport:
             self._selection_anchor, self.extent = bounds
             self.refresh_selection()
             self._update_copy()
+            self.publish()
 
     def selection(self):
         if self._selection_anchor is None or self.extent is None:

@@ -34,6 +34,64 @@ def enter(grid, command):
 
 
 class ShellTest(unittest.TestCase):
+    def test_controller_input(self):
+        from unittest.mock import patch
+        from PySide6.QtCore import QPoint, QEvent
+        from PySide6.QtGui import QInputMethodEvent, QKeyEvent
+        from PySide6.QtWidgets import QMessageBox
+        from pyrolyze_tty.controller import Action, Chord, Command, Config, HostAction, TrustedBytes
+        app = QApplication.instance() or QApplication([])
+        with Terminal(cols=24, rows=6) as terminal:
+            grid = TerminalWidget(terminal)
+            grid.show()
+            grid.activateWindow()
+            grid.setFocus()
+            sent, requests, popups = [], [], []
+            grid.input_bytes.connect(sent.append)
+            grid.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+            grid.customContextMenuRequested.connect(popups.append)
+            try:
+                wait_until(grid.owns_keyboard)
+                build = HostAction("build")
+                config = Config(host_action_ids=frozenset({"build"}),
+                                mappings=((Chord("F2"), build), (Chord("F4"), TrustedBytes(b"test"))))
+                handle = grid.bind_controller("B", requests.append, config)
+                QTest.keyPress(grid, Qt.Key.Key_F2)
+                app.sendEvent(grid, QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_F2,
+                                              Qt.KeyboardModifier.NoModifier, "", True))
+                QTest.keyRelease(grid, Qt.Key.Key_F2)
+                self.assertEqual([e.value for e in requests if e.kind == "request"], [build])
+                QTest.keyClick(grid, Qt.Key.Key_F4)
+                QTest.keyClick(grid, Qt.Key.Key_Tab)
+                commit = QInputMethodEvent()
+                commit.setCommitString("é")
+                app.sendEvent(grid, commit)
+                grid.feed(b"\x1b[6n")
+                self.assertEqual(sent, [b"test", b"\t", "é".encode(), b"\x1b[1;1R"])
+                sent.clear()
+                grid.feed(b"one two\x1b[?1002h\x1b[?1006h")
+                point = QPoint(25, 25)
+                QTest.mouseClick(grid, Qt.MouseButton.RightButton, pos=point)
+                self.assertEqual(sent, [b"\x1b[<2;1;1M", b"\x1b[<2;1;1m"])
+                self.assertFalse(popups)
+                QTest.mousePress(grid, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.ShiftModifier, point)
+                end = QPoint(25 + grid.cw * 2, 25)
+                QTest.mouseMove(grid, end)
+                QTest.mouseRelease(grid, Qt.MouseButton.LeftButton, pos=end)
+                self.assertEqual(grid.selected_text(), "one")
+                self.assertEqual(len(sent), 2)
+                sent.clear()
+                with patch("pyrolyze_tty.widget.QApplication") as mock, patch.object(
+                        QMessageBox, "question", side_effect=lambda *_: handle.close() or QMessageBox.StandardButton.Yes):
+                    mock.clipboard.return_value.text.return_value = "one\ntwo"
+                    handle.execute(Command(Action.PASTE))
+                self.assertFalse(sent)
+                QTest.keyClick(grid, Qt.Key.Key_F2)
+                self.assertEqual(sent, [b"\x1bOQ"])
+            finally:
+                grid.detach()
+                grid.close()
+
     def test_native_context_policies(self):
         from PySide6.QtCore import QPoint, QTimer
         from PySide6.QtGui import QContextMenuEvent
@@ -241,6 +299,9 @@ class ShellTest(unittest.TestCase):
                 self.assertEqual(grid.mapTo(host, QPoint(grid.width(), 0)).x(), bar.x())
                 self.assertEqual(bar.geometry().right(), host.rect().right())
                 self.assertIsNone(child.poll())
+            root.widget.activateWindow()
+            grid.setFocus()
+            wait_until(grid.owns_keyboard)
             with patch("pyrolyze_tty.widget.QApplication") as app:
                 clipboard = app.clipboard.return_value
                 actions[0].trigger()

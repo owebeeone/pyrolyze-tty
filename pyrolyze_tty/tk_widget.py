@@ -2,9 +2,18 @@
 import tkinter as tk
 from tkinter import font, messagebox
 
-from ._activation import application_active
+from ._activation import application_active, aqua_key_repeat
+from .controller import ALT, CTRL, SHIFT, SUPER, Chord
 from .viewport import Viewport, paste_bytes
-from .core import BACKGROUND, DARK, MARGIN, resolve_theme, PADDING, ResizeMode, encode_key, snapshot
+from .core import BACKGROUND, DARK, MARGIN, resolve_theme, PADDING, ResizeMode, snapshot
+
+
+_KEY_NAMES = {"Return": "Enter", "KP_Enter": "Enter", "BackSpace": "Backspace",
+              "Prior": "PageUp", "Next": "PageDown", "ISO_Left_Tab": "Tab",
+              "equal": "=", "plus": "=", "+": "=", "minus": "-", "space": " ",
+              "comma": ",", "period": ".", "slash": "/", "backslash": "\\",
+              "bracketleft": "[", "bracketright": "]", "semicolon": ";",
+              "apostrophe": "'", "grave": "`"}
 
 
 class TkTerminalWidget(tk.Frame, Viewport):
@@ -34,13 +43,16 @@ class TkTerminalWidget(tk.Frame, Viewport):
                                 borderwidth=0, highlightthickness=0)
         self.canvas.bind("<Button-1>", self._press)
         self.canvas.bind("<Double-Button-1>", lambda e: self._press(e, word=True))
-        self.canvas.bind("<B1-Motion>", lambda e: self._dragging and self.select_at(e.x, e.y))
-        self.canvas.bind("<MouseWheel>", lambda e: self.scroll_by(-3 if e.delta > 0 else 3))
+        self.canvas.bind("<Motion>", lambda e: self.pointer_move(e.x, e.y, self._mods(e)))
+        self.canvas.bind("<MouseWheel>", lambda e: self.pointer_scroll(e.x, e.y, e.delta, self._mods(e), 3))
+        self.canvas.bind("<ButtonRelease>", self._release)
         system = self.tk.call("tk", "windowingsystem")
         self._aqua = system == "aqua"
         trigger = "<<ContextMenu>>" if self.event_info("<<ContextMenu>>") else (
             "<Button-2>" if self._aqua else "<Button-3>"
         )
+        self._middle = 3 if "2" in str(self.event_info("<<ContextMenu>>") or trigger) else 2
+        self.canvas.bind(f"<Button-{self._middle}>", self._middle_press)
         # A host's physical button binding would shadow a virtual context
         # binding on the same tag. Give activation its own, earlier tag.
         self._context_tag = f"TerminalContext{id(self)}"
@@ -61,16 +73,15 @@ class TkTerminalWidget(tk.Frame, Viewport):
             self._tracking = _tk_tracking
             self._live_command = self.register(self._live_resize).encode()
         if system == "x11":
-            self.canvas.bind("<Button-4>", lambda e: self.scroll_by(-3))
-            self.canvas.bind("<Button-5>", lambda e: self.scroll_by(3))
-        for key, callback in (("a", self.select_all), ("c", self.copy), ("v", self.paste)):
-            sequence = f"<Command-{key}>" if system == "aqua" else f"<Control-Shift-{key.upper()}>"
-            self.canvas.bind(sequence, lambda event, action=callback: self._shortcut(action))
-        self.canvas.bind("<Shift-Prior>", lambda e: self._shortcut(self._page, -1))
-        self.canvas.bind("<Shift-Next>", lambda e: self._shortcut(self._page, 1))
+            self.canvas.bind("<Button-4>", lambda e: self.pointer_scroll(e.x, e.y, 1, self._mods(e), 3))
+            self.canvas.bind("<Button-5>", lambda e: self.pointer_scroll(e.x, e.y, -1, self._mods(e), 3))
+        self._x11 = system == "x11"
+        self._release_job = None
         self.canvas.bind("<KeyPress>", self._key)
+        self.canvas.bind("<KeyRelease>", self._key_release)
         self.bind("<Configure>", lambda event: self.request_resize(event.width, event.height))
         self.bind("<Destroy>", lambda event: self.detach())
+        self._start_input()
         terminal.on_reply(self._send)
         self.refresh()
 
@@ -99,36 +110,69 @@ class TkTerminalWidget(tk.Frame, Viewport):
 
     def _focus_changed(self, event):
         if self._attached:
+            if event.type in (tk.EventType.FocusOut, tk.EventType.Deactivate):
+                self.retire_input()
             self._draw_cursor()
+            self.publish()
+
+    def cancel_context(self):
+        self._clear_release()
+        if hasattr(self, "popup"):
+            self.popup.cancel()
+
+    def dismiss_menu(self):
+        if self._menu_open and hasattr(self, "popup"):
+            self._menu_open = False
+            if self.popup.widget.winfo_exists():
+                self.popup.widget.unpost()
+
+    def _mods(self, event):
+        state = event.state
+        mods = SHIFT if state & 1 else 0
+        if state & 4:
+            mods |= CTRL
+        if state & (0x20000 | (16 if self._aqua else 8)):
+            mods |= ALT
+        if state & (8 if self._aqua else 64):
+            mods |= SUPER
+        return mods
+
+    def _middle_press(self, event):
+        if self._accepts_input():
+            self.activate()
+            self.pointer_press(3, event.x, event.y, self._mods(event))
+
+    def _release(self, event):
+        if self._pointer:
+            self.pointer_release(self._pointer[1], event.x, event.y, self._mods(event))
 
     def _context_press(self, event):
         if not self._accepts_input():
             return
         self._dragging = False
         self.activate()
+        mods = self._mods(event)
+        if self._aqua and event.num == 1:
+            mods &= ~CTRL
+        if event.widget is self.canvas and self.pointer_press(2, event.x, event.y, mods):
+            return "break"
         if hasattr(self, "popup"):
             return self.popup.popup(event)
         # Leave bare widgets' host bindings and bindtags in control.
 
     def _press(self, event, word=False):
-        if not self._attached or (self._aqua and event.state & 4):
+        if not self._accepts_input() or (self._aqua and event.state & 4):
             return
         if hasattr(self, "popup"):
             self.popup.cancel()
         self.activate()
+        if self.pointer_press(1, event.x, event.y, self._mods(event)):
+            return "break"
         self._dragging = True
         self.select_at(event.x, event.y, start=True, word=word)
 
-    def _page(self, direction):
-        self.scroll_by(direction * self.terminal.size[1])
-
     def _accepts_input(self):
         return self._attached and not self._menu_open and not self._confirming
-
-    def _shortcut(self, action, *args):
-        if self._accepts_input():
-            action(*args)
-        return "break"
 
     def copy(self, event=None):
         text = self.selected_text()
@@ -138,41 +182,91 @@ class TkTerminalWidget(tk.Frame, Viewport):
         return "break"
 
     def paste(self, event=None):
+        self.paste_action()
+        return "break"
+
+    def paste_action(self):
+        owner = self._handle
+        if not owner or self._confirming:
+            return False
         try:
             text = self.clipboard_get()
         except tk.TclError:
-            return "break"
+            return False
+        if self._handle is not owner:
+            return False
 
         def confirm():
+            self.retire_input()
             self._confirming = True
             self._draw_cursor()
             try:
                 accepted = messagebox.askyesno("Paste into terminal",
                     "This paste may run commands. Continue?", parent=self, default="no")
-                return accepted and self._attached
+                return accepted and self._handle is owner and self.focus_get() is self.canvas
             finally:
                 self._confirming = False
                 if self._attached:
                     self._draw_cursor()
 
         data = paste_bytes(self.terminal, text, confirm)
-        if data:
-            self.follow_input()
-            self._send(data)
-        return "break"
+        if data and self._handle is owner:
+            self._user_input(data)
+            return True
+        return False
 
     def _send(self, data):
         if data and self.on_input:
             self.on_input(data)
 
+    def _physical(self, event):
+        # Aqua packs the virtual key in the high byte and the current
+        # translated character in the remaining bits.
+        return event.keycode >> 24 if self._aqua else event.keycode
+
+    def _clear_release(self):
+        if self._release_job is not None:
+            self.after_cancel(self._release_job)
+            self._release_job = None
+
+    def _finish_release(self):
+        self._clear_release()
+        physical, _ = self._pending_key
+        self.key_input(physical, None, release=True)
+
+    def _key_release(self, event):
+        if self._release_job:
+            self._finish_release()
+        if self._accepts_input():
+            self._pending_key = self._physical(event), event.time
+            if self._x11 and event.time:
+                self._release_job = self.after_idle(self._finish_release)
+            else:
+                self._finish_release()
+        return "break"
+
     def _key(self, event):
         if not self._accepts_input():
             return "break"
-        name = "Enter" if event.keysym == "KP_Enter" else event.keysym
-        data = encode_key(self.terminal, name, event.char, bool(event.state & 4))
-        if data:
-            self.follow_input()
-            self._send(data)
+        physical = self._physical(event)
+        repeat = False
+        if self._release_job:
+            if self._pending_key == (physical, event.time):
+                self._clear_release()
+                repeat = True
+            else:
+                self._finish_release()
+        elif not self._x11 and event.time:
+            native = aqua_key_repeat() if self._aqua else None
+            repeat = physical in self._held if native is None else native
+        mods = self._mods(event)
+        name = _KEY_NAMES.get(event.keysym, event.keysym)
+        text = event.char
+        if text and text.isprintable() and (mods & (CTRL | ALT) == CTRL | ALT
+                                            or self._x11 and event.state & 128):
+            self._user_input(text.encode())
+        else:
+            self.key_input(physical, Chord(name, mods), text, repeat=repeat)
         return "break"
 
     def request_resize(self, width, height):
@@ -234,6 +328,7 @@ class TkTerminalWidget(tk.Frame, Viewport):
         if self.on_scroll:
             self.on_scroll(self.scroll_state)
         self.refresh_selection()
+        self.publish()
 
     def _draw_cursor(self):
         self.canvas.delete("cursor")
@@ -260,6 +355,7 @@ class TkTerminalWidget(tk.Frame, Viewport):
     def detach(self):
         if self._attached:
             self._attached = False
+            self._stop_input()
             for sequence, command in self._context_commands.items():
                 self.unbind_class(self._context_tag, sequence)
                 self._root().deletecommand(command)

@@ -91,6 +91,46 @@ The host can supply a native scrollbar or omit it. Read `widget.scroll_state`
 (offset, visible rows, total rows), assign `widget.on_scroll` to receive
 updates and call `widget.scroll_to(row)` or `widget.scroll_by(delta)`.
 
+## Terminal input and pane actions
+
+Home, End, Page Up and Down, F1–F12 and modified arrows use Ghostty's
+keyboard encoder. When a terminal program requests mouse reporting it can
+receive pointer input instead of scrolling or selecting locally. Hold Shift
+to use local gestures such as text selection, right-click and wheel scrolling.
+
+For a custom standalone shortcut, pass a complete immutable configuration.
+This example replaces F6 with F2 and maps Ctrl+F7 to Select All.
+
+```python
+from pyrolyze_tty.controller import Action, Chord, Command, Config, CTRL
+
+widget.configure_controller(Config(mappings=(
+    (Chord("F6"), Chord("F2")),
+    (Chord("F7", CTRL), Command(Action.SELECT_ALL)),
+)))
+```
+
+Use `Config()` to remove overrides. `PassThrough()` bypasses a default
+binding. `TrustedBytes` sends literal input and should only come from
+trusted application configuration. Modifier flags are SHIFT, CTRL, ALT
+and SUPER (Command on macOS). Chords use names such as `Left`, `Enter`
+and `PageDown`. Duplicate chords and unregistered host actions are invalid.
+
+For an application model call `widget.bind_controller(pane_id, on_event, config)`
+on the UI thread. The callback receives initial facts during binding, then
+focus, Copy availability and viewport changes. A request carries the action,
+originating pane, binding generation, serial and source. Register host IDs in
+`config.host_action_ids` and dispatch their `HostAction` requests in your
+callback. For built-ins, reply synchronously using
+`handle.execute(event.value, request=event)`. A token is good for one reply.
+Use `handle.execute(command)` for independent commands and
+`handle.configure(config)` for settings. Close the handle to restore local
+routing. Detach the widget before disposing of its caller-owned terminal.
+
+The optional [two-pane example](examples/README.md#two-grip-controlled-panes)
+uses GRIP for state and separate invocations for actions. Use the `grip`
+extra alongside `tk` or `qt`. Standalone applications do not need GRIP.
+
 ## PyRolyze themes
 
 Right-click and choose Light or Dark to switch just that terminal. The shell,
@@ -199,6 +239,6 @@ and actual window events.
 ## Limits
 
 The widget scans the entire grid on refresh. Large screens and heavy output
-can lag. It supports basic text, arrows, Tab, Backspace, control letters,
-bold, inverse, indexed and RGB colors, and a steady bar cursor. It assumes
+can lag. Text rendering supports
+bold, inverse, indexed and RGB colors. It assumes
 up to 32 code points per cell. Complex shaping, graphics and shared sessions are outside this demo.

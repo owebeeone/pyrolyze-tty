@@ -8,6 +8,7 @@ from PySide6.QtCore import QMargins, QSignalBlocker, Qt as NativeQt
 from PySide6.QtGui import QActionGroup, QFontDatabase
 from PySide6.QtWidgets import QVBoxLayout
 
+from .controller import Action, Command
 from .theme import bind_theme
 from .core import ResizeMode, font_choices
 from .widget import TerminalWidget, default_font
@@ -29,9 +30,9 @@ def terminal_menu(surface, choose_theme):
                                  on_triggered=partial(surface.set_font, family))
                 Qt.CQAction("", separator=True)
                 Qt.CQAction("Light", checkable=True, checked=theme == "light",
-                             on_triggered=partial(choose_theme, "light"))
+                             on_triggered=partial(surface.request_theme, choose_theme, "light"))
                 Qt.CQAction("Dark", checkable=True, checked=theme == "dark",
-                             on_triggered=partial(choose_theme, "dark"))
+                             on_triggered=partial(surface.request_theme, choose_theme, "dark"))
                 Qt.CQAction("", separator=True)
                 for mode in keyed(tuple(ResizeMode), key=lambda item: item.name):
                     Qt.CQAction(mode.label, checkable=True, checked=mode == ResizeMode.PAUSE,
@@ -114,18 +115,22 @@ class TerminalSurface:
         if hasattr(self, "grid"):
             self.grid.set_theme(theme)
 
+    def request_theme(self, choose_theme, theme):
+        self.grid.choose_theme = choose_theme
+        self.grid.request(Command(Action.THEME, theme))
+
     def select_all(self):
-        self.grid.select_all()
+        self.grid.request(Command(Action.SELECT_ALL))
 
     def copy(self):
-        self.grid.copy()
+        self.grid.request(Command(Action.COPY))
 
     def paste(self):
         self.grid.setFocus()
-        self.grid.paste()
+        self.grid.request(Command(Action.PASTE))
 
     def set_font(self, family):
-        self.grid.set_font_family(family)
+        self.grid.request(Command(Action.FAMILY, family))
 
     def set_mode(self, mode):
-        self.grid.resize_mode = mode
+        self.grid.request(Command(Action.RESIZE_MODE, mode))

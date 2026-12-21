@@ -1,0 +1,142 @@
+"""Input ownership shared by the Qt and Tk adapters."""
+from .controller import Chord, Command, Controlled, Config, HostAction, TrustedBytes
+from .encoding import ALT, CTRL, KEYS, SHIFT, Encoders
+
+
+def replacement_text(chord):
+    if len(chord.key) != 1:
+        return ""
+    if chord.mods & SHIFT:
+        return chord.key.translate(str.maketrans("1234567890-=[]\\;',./`", "!@#$%^&*()_+{}|:\"<>?~"))
+    return chord.key.lower()
+
+
+class Input(Controlled):
+    def _start_input(self):
+        self._encoders = Encoders(self.terminal)
+        self._held = {}
+        self._pointer = None
+        self._epoch = 0
+        self._replace_handle(None, None, Config())
+
+    def _stop_input(self):
+        self._replace_handle(None, None, Config())
+        self._encoders.close()
+        self.choose_theme = None
+
+    def retire_input(self):
+        self._epoch += 1
+        held, self._held = self._held, {}
+        self._dragging = False
+        self.cancel_pointer()
+        for key in held.values():
+            if isinstance(key, tuple):
+                data = self._encoders.key(*key, action="release")
+                if data:
+                    self._send(data)
+
+    def _user_input(self, data):
+        if data and self._attached:
+            handle, epoch = self._handle, self._epoch
+            self.follow_input()
+            if self._attached and self._handle is handle and self._epoch == epoch:
+                self._send(data)
+
+    def key_input(self, physical, chord, text="", *, repeat=False, release=False):
+        if not self._handle or not self._attached:
+            return
+        if release or repeat:
+            if release and repeat:
+                return
+            held = self._held.pop(physical, None) if release else self._held.get(physical)
+            if isinstance(held, tuple):
+                data = self._encoders.key(*held, action="release" if release else "repeat")
+                if release:
+                    if data:
+                        self._send(data)
+                else:
+                    self._user_input(data)
+            elif repeat and isinstance(held, TrustedBytes):
+                self._user_input(held.data)
+            return
+
+        target = self._handle.keymap.get(chord)
+        if isinstance(target, (Command, HostAction)):
+            self._held[physical] = target
+            self.request(target, source="shortcut")
+            return
+        if isinstance(target, TrustedBytes):
+            self._held[physical] = target
+            self._user_input(target.data)
+            return
+        if isinstance(target, Chord):
+            chord = target
+            text = replacement_text(chord)
+        if chord.key not in KEYS and not text:
+            return
+        # Qt and Tk can supply an already-translated control character.
+        # Ghostty expects the logical Ctrl chord, not a second C0 translation.
+        if chord.key in KEYS and (len(chord.key) > 1 or (chord.mods & CTRL and not text.isprintable())):
+            text = ""
+        key = (chord.key, chord.mods, text)
+        self._held[physical] = key
+        self._user_input(self._encoders.key(*key))
+
+    def _inside(self, x, y):
+        cols, rows = self.terminal.size
+        return 0 <= x < cols * self.cw and 0 <= y < rows * self.ch
+
+    def _report(self, action, button, x, y, mods, refresh=True):
+        data = self._encoders.pointer(action, button, x, y, mods, self.cw, self.ch, refresh=refresh)
+        if data:
+            self._send(data)
+
+    def cancel_pointer(self):
+        old, self._pointer = self._pointer, None
+        if old:
+            mode, button, x, y, mods = old
+            if mode:
+                self._report("release", button, x, y, mods, refresh=False)
+
+    def check_pointer_mode(self):
+        if self._pointer and self._pointer[0] and self._pointer[0] != self._encoders.mouse_mode():
+            self.cancel_pointer()
+
+    def pointer_press(self, button, x, y, mods):
+        self.cancel_pointer()
+        self._dragging = False
+        if not self._attached or not self._inside(x, y):
+            return False
+        mode = None if mods & SHIFT else self._encoders.mouse_mode()
+        self._pointer = (mode, button, x, y, mods)
+        if mode:
+            self._report("press", button, x, y, mods)
+        return bool(mode)
+
+    def pointer_release(self, button, x, y, mods):
+        if self._pointer and self._pointer[1] == button:
+            mode = self._pointer[0]
+            self._pointer = None
+            self._dragging = False
+            if mode:
+                self._report("release", button, x, y, mods)
+
+    def pointer_move(self, x, y, mods):
+        if not self._attached:
+            return
+        if self._pointer:
+            mode, button, *_ = self._pointer
+            if mode:
+                self._pointer = (mode, button, x, y, mods)
+                self._report("motion", button, x, y, mods)
+            elif self._dragging:
+                self.select_at(x, y)
+        elif not mods & SHIFT and self._inside(x, y) and self.terminal.mode(1003):
+            self._report("motion", None, x, y, mods)
+
+    def pointer_scroll(self, x, y, delta, mods, rows):
+        if self._attached and delta:
+            if self._inside(x, y) and not mods & SHIFT and self._encoders.mouse_mode():
+                self._report("press", 4 if delta > 0 else 5, x, y, mods)
+            else:
+                self.scroll_by(-rows if delta > 0 else rows)

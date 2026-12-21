@@ -6,6 +6,7 @@ from pyrolyze.unified.context_keys import UNIFIED_THEME
 from pyrolyze.api import app_context_override, use_state, keyed, pyrolyze, use_memo, use_mount, mount
 from pyrolyze_tk.generated_library import TkinterUiLibrary as Tk
 
+from .controller import Action, Command
 from .theme import bind_theme
 from .core import ResizeMode, font_choices
 from .tk_popup import Popup
@@ -37,8 +38,8 @@ def terminal_menu(menu, families, surface, choose_theme):
     for family in keyed(families, key=lambda name: name):
         radio_item(menu, "font", family, family, surface.set_font)
     separator(menu)
-    radio_item(menu, "theme", "Light", "light", choose_theme)
-    radio_item(menu, "theme", "Dark", "dark", choose_theme)
+    radio_item(menu, "theme", "Light", "light", lambda theme: surface.request_theme(choose_theme, theme))
+    radio_item(menu, "theme", "Dark", "dark", lambda theme: surface.request_theme(choose_theme, theme))
     separator(menu)
     for mode in keyed(tuple(ResizeMode), key=lambda item: item.name):
         radio_item(menu, "resize", mode.label, mode.name, surface.set_mode)
@@ -109,18 +110,22 @@ class TerminalSurface:
             self.grid.set_theme(theme)
             self.grid.popup.groups["theme"].set(theme)
 
+    def request_theme(self, choose_theme, theme):
+        self.grid.choose_theme = choose_theme
+        self.grid.request(Command(Action.THEME, theme))
+
     def select_all(self):
-        self.grid.select_all()
+        self.grid.request(Command(Action.SELECT_ALL))
 
     def copy(self):
-        self.grid.copy()
+        self.grid.request(Command(Action.COPY))
 
     def paste(self):
         self.grid.canvas.focus_set()
-        self.grid.paste()
+        self.grid.request(Command(Action.PASTE))
 
     def set_font(self, family):
-        self.grid.set_font_family(family)
+        self.grid.request(Command(Action.FAMILY, family))
 
     def set_mode(self, name):
-        self.grid.resize_mode = ResizeMode[name]
+        self.grid.request(Command(Action.RESIZE_MODE, ResizeMode[name]))

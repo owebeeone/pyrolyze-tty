@@ -59,7 +59,14 @@ class Popup:
         if not grid.owns_keyboard():
             self._pending = grid.after(10, self._post, x, y, deadline)
             return
+        owner = grid._handle
+        grid.retire_input()
+        if grid._handle is not owner:
+            return
         grid._menu_open = True
+        grid.publish()
+        if grid._handle is not owner:
+            return
         grid._draw_cursor()
         try:
             self.widget.tk_popup(x, y)
@@ -73,6 +80,7 @@ class Popup:
         if self.grid._attached:
             self.grid._menu_open = False
             self.grid._draw_cursor()
+            self.grid.publish()
 
     def bind(self, grid):
         self.grid = grid

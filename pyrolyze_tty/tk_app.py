@@ -14,7 +14,7 @@ from .transport import open_port
 
 
 @contextmanager
-def view(terminal, *, theme="dark"):
+def tk_scripts():
     # Some relocatable Python builds look for Tcl scripts under the venv
     # instead of the interpreter when the host calls loadtk in two steps.
     scripts = Path(sys.base_prefix) / "lib" / f"tcl{tkinter.TclVersion}"
@@ -22,12 +22,18 @@ def view(terminal, *, theme="dark"):
     if supply_path:
         os.environ["TCL_LIBRARY"] = str(scripts)
     try:
-        surface = TerminalSurface(terminal, theme)
-        root = mount_root(shell_window, surface, configure_store=surface.configure,
-                          title="PyRolyze TTY · Tk")
+        yield
     finally:
         if supply_path:
             del os.environ["TCL_LIBRARY"]
+
+
+@contextmanager
+def view(terminal, *, theme="dark"):
+    with tk_scripts():
+        surface = TerminalSurface(terminal, theme)
+        root = mount_root(shell_window, surface, configure_store=surface.configure,
+                          title="PyRolyze TTY · Tk")
     try:
         window = root.host.root
         window.protocol("WM_DELETE_WINDOW", window.quit)

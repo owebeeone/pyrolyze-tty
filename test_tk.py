@@ -344,6 +344,47 @@ class TkTest(unittest.TestCase):
             self.assertIn("#b9ca4a", colors)
 
     @unittest.skipIf(UNMAPPED, "requires a visible desktop for native Tk key events")
+    def test_controller_input(self):
+        from unittest.mock import patch
+        from pyrolyze_tty.controller import Action, Chord, Command, Config, HostAction, TrustedBytes
+        with Terminal(cols=32, rows=6) as terminal, view(terminal) as (window, grid):
+            window.update()
+            canvas = grid.canvas
+            canvas.focus_force()
+            window.update()
+            sent, events = [], []
+            grid.on_input = sent.append
+            build = HostAction("build")
+            config = Config(host_action_ids=frozenset({"build"}),
+                            mappings=((Chord("F2"), build), (Chord("F4"), TrustedBytes(b"test"))))
+            handle = grid.bind_controller("B", events.append, config)
+            for key in ("F2", "F4", "Tab", "Control-a"):
+                canvas.event_generate(f"<{key}>")
+            grid.feed(b"\x1b[6n")
+            self.assertEqual(sent, [b"test", b"\t", b"\x01", b"\x1b[1;1R"])
+            self.assertEqual([e.value for e in events if e.kind == "request"], [build])
+            sent.clear()
+            grid.feed(b"one two\x1b[?1002h\x1b[?1006h")
+            trigger = (grid.event_info("<<ContextMenu>>") or ("<Button-3>",))[0]
+            with patch.object(grid.popup.widget, "tk_popup") as popup:
+                canvas.event_generate(trigger, x=1, y=1)
+                canvas.event_generate("<ButtonRelease-3>", x=1, y=1)
+                popup.assert_not_called()
+            self.assertEqual(sent, [b"\x1b[<2;1;1M", b"\x1b[<2;1;1m"])
+            canvas.event_generate("<Shift-Button-1>", x=1, y=1)
+            canvas.event_generate("<B1-Motion>", x=grid.cw * 2, y=1)
+            canvas.event_generate("<ButtonRelease-1>", x=grid.cw * 2, y=1)
+            self.assertEqual(grid.selected_text(), "one")
+            self.assertEqual(len(sent), 2)
+            sent.clear()
+            with patch.object(grid, "clipboard_get", return_value="one\ntwo"), patch(
+                    "pyrolyze_tty.tk_widget.messagebox.askyesno", side_effect=lambda *a, **kw: handle.close() or True):
+                handle.execute(Command(Action.PASTE))
+            self.assertFalse(sent)
+            canvas.event_generate("<F2>")
+            self.assertEqual(sent, [b"\x1bOQ"])
+
+    @unittest.skipIf(UNMAPPED, "requires a visible desktop for native Tk key events")
     def test_keys(self):
         with Terminal(cols=50, rows=13) as terminal, view(terminal) as (window, grid):
             replies = []

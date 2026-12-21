@@ -7,8 +7,34 @@ from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import QApplication, QMessageBox, QWidget
 
 from ._activation import application_active
+from .controller import ALT, CTRL, SHIFT, SUPER, Chord
 from .viewport import Viewport, paste_bytes
-from .core import BACKGROUND, DARK, MARGIN, resolve_theme, PADDING, ResizeMode, encode_key, snapshot
+from .core import BACKGROUND, DARK, MARGIN, resolve_theme, PADDING, ResizeMode, snapshot
+
+
+def _mods(event):
+    flags = event.modifiers()
+    k = Qt.KeyboardModifier
+    mods = SHIFT if flags & k.ShiftModifier else 0
+    if flags & k.AltModifier:
+        mods |= ALT
+    if flags & k.ControlModifier:
+        mods |= SUPER if sys.platform == "darwin" else CTRL
+    if flags & k.MetaModifier:
+        mods |= CTRL if sys.platform == "darwin" else SUPER
+    return mods
+
+
+_KEY_NAMES = {getattr(Qt.Key, "Key_" + key): key for key in (
+    "Up", "Down", "Right", "Left", "Home", "End", "PageUp", "PageDown", "Tab",
+    "Escape", "Backspace", "Insert", "Delete", "Enter", *(f"F{i}" for i in range(1, 13)))}
+_KEY_NAMES.update({Qt.Key.Key_Return: "Enter", Qt.Key.Key_Backtab: "Tab", Qt.Key.Key_Plus: "="})
+
+
+def _chord(event):
+    key = event.key()
+    name = _KEY_NAMES.get(key, chr(key) if 32 <= key < 127 else "")
+    return Chord(name, _mods(event))
 
 
 def default_font():
@@ -56,6 +82,7 @@ class Grid(QWidget, Viewport):
         if self.on_scroll:
             self.on_scroll(self.scroll_state)
         self.refresh_selection()
+        self.publish()
 
     def refresh_selection(self):
         self.spans = self.highlight()
@@ -124,7 +151,10 @@ class TerminalWidget(Grid):
         self._resize_timer = QTimer(self)
         self._resize_timer.setSingleShot(True)
         self._resize_timer.timeout.connect(self.apply_size)
-        terminal.on_reply(self._reply)
+        self.setMouseTracking(True)
+        self.setAttribute(Qt.WidgetAttribute.WA_InputMethodEnabled)
+        self._start_input()
+        terminal.on_reply(self._send)
 
     def set_theme(self, theme):
         self.theme = resolve_theme(theme)
@@ -148,6 +178,7 @@ class TerminalWidget(Grid):
             if self._popup:
                 self._popup.close()
         self.update()
+        self.publish()
 
     def _activate(self):
         if QApplication.platformName() == "cocoa":
@@ -158,6 +189,10 @@ class TerminalWidget(Grid):
     def cancel_context(self):
         self._activation_timer.stop()
         self._context = None
+
+    def dismiss_menu(self):
+        if self._popup:
+            self._popup.close()
 
     def request_context(self, pos, menu):
         if not self._attached or self._popup or self._context:
@@ -172,10 +207,15 @@ class TerminalWidget(Grid):
         if self._context and self.owns_keyboard():
             point, menu = self._context
             self.cancel_context()
+            owner = self._handle
+            self.retire_input()
+            if not self._attached or self._handle is not owner:
+                return
             self._popup = menu
             menu.aboutToHide.connect(self._popup_closed)
             self.update()
             menu.popup(point)
+            self.publish()
 
     def _popup_closed(self):
         self._popup.aboutToHide.disconnect(self._popup_closed)
@@ -183,6 +223,7 @@ class TerminalWidget(Grid):
         # Qt restores pre-popup focus. Explicitly setting focus here would
         # steal it from a pane chosen during dismissal.
         self.update()
+        QTimer.singleShot(0, self, self.publish)
 
     def mouseDoubleClickEvent(self, event):
         self._press(event, word=True)
@@ -190,35 +231,50 @@ class TerminalWidget(Grid):
     def mousePressEvent(self, event):
         self._press(event)
 
+    def _point(self, event):
+        point = event.position().toPoint()
+        return point.x() - self.padding, point.y() - self.padding
+
     def _press(self, event, word=False):
+        if not self._attached:
+            return
         self.cancel_context()
-        self._dragging = False
-        left = event.button() == Qt.MouseButton.LeftButton
-        context = (event.button() == Qt.MouseButton.RightButton or
-                   (sys.platform == "darwin" and left and
-                    bool(event.modifiers() & Qt.KeyboardModifier.MetaModifier)))
-        self._context_press = context and self.contextMenuPolicy() == Qt.ContextMenuPolicy.CustomContextMenu
-        if context:
+        self._context_press = False
+        button = {Qt.MouseButton.LeftButton: 1, Qt.MouseButton.RightButton: 2,
+                  Qt.MouseButton.MiddleButton: 3}.get(event.button())
+        if not button:
+            return
+        mods = _mods(event)
+        if sys.platform == "darwin" and button == 1 and mods & CTRL:
+            button = 2
+            mods &= ~CTRL
+        self._pressed_button = button
+        x, y = self._point(event)
+        if self._inside(x, y):
+            self._activate()
+            if self.pointer_press(button, x, y, mods):
+                self._context_press = button == 2
+                return
+        if button == 2:
+            self._context_press = self.contextMenuPolicy() == Qt.ContextMenuPolicy.CustomContextMenu
             if self._context_press:
                 self.customContextMenuRequested.emit(event.position().toPoint())
-            else:
+            elif not self._inside(x, y):
                 self._activate()
-        elif left:
-            self._activate()
+        elif button == 1 and self._inside(x, y):
             self._dragging = True
-            point = event.position().toPoint()
-            self.select_at(point.x() - self.padding, point.y() - self.padding, start=True, word=word)
+            self.select_at(x, y, start=True, word=word)
 
     def mouseMoveEvent(self, event):
-        if self._dragging and event.buttons() & Qt.MouseButton.LeftButton:
-            point = event.position().toPoint()
-            self.select_at(point.x() - self.padding, point.y() - self.padding)
+        self.pointer_move(*self._point(event), _mods(event))
+
+    def mouseReleaseEvent(self, event):
+        self.pointer_release(getattr(self, "_pressed_button", None), *self._point(event), _mods(event))
 
     def wheelEvent(self, event):
         delta = event.pixelDelta().y() or event.angleDelta().y()
-        if delta:
-            self.scroll_by(-max(1, abs(delta) // 40) if delta > 0 else max(1, abs(delta) // 40))
-            event.accept()
+        self.pointer_scroll(*self._point(event), delta, _mods(event), max(1, abs(delta) // 40))
+        event.accept()
 
     def copy(self):
         text = self.selected_text()
@@ -226,7 +282,15 @@ class TerminalWidget(Grid):
             QApplication.clipboard().setText(text)
 
     def paste(self):
+        self.paste_action()
+
+    def paste_action(self):
+        owner = self._handle
+        if not owner or self._confirming:
+            return False
+
         def confirm():
+            self.retire_input()
             self._confirming = True
             self.update()
             try:
@@ -234,18 +298,23 @@ class TerminalWidget(Grid):
                     self, "Paste into terminal", "This paste may run commands. Continue?",
                     QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                     QMessageBox.StandardButton.No)
-                return self._attached and result == QMessageBox.StandardButton.Yes
+                return (self._attached and self._handle is owner and self.isActiveWindow()
+                        and self.window().focusWidget() is self and result == QMessageBox.StandardButton.Yes)
             finally:
                 self._confirming = False
                 if self._attached:
                     self.update()
 
-        data = paste_bytes(self.terminal, QApplication.clipboard().text(), confirm)
-        if data:
-            self.follow_input()
-            self.input_bytes.emit(data)
+        text = QApplication.clipboard().text()
+        if self._handle is not owner:
+            return False
+        data = paste_bytes(self.terminal, text, confirm)
+        if data and self._handle is owner:
+            self._user_input(data)
+            return True
+        return False
 
-    def _reply(self, data):
+    def _send(self, data):
         # CFFI expects a void callback, whereas Signal.emit returns a bool.
         self.input_bytes.emit(data)
 
@@ -259,7 +328,10 @@ class TerminalWidget(Grid):
 
     def detach(self):
         """Stop pending callbacks before closing the caller-owned terminal."""
+        if not self._attached:
+            return
         self._attached = False
+        self._stop_input()
         self.cancel_context()
         if self._popup:
             self._popup.close()
@@ -276,41 +348,35 @@ class TerminalWidget(Grid):
                     event.Type.WindowDeactivate, event.Type.Hide) and hasattr(self, "_attached"):
             if kind in (event.Type.FocusOut, event.Type.WindowDeactivate, event.Type.Hide):
                 self.cancel_context()
+                if self._attached:
+                    self.retire_input()
             elif self._context:
                 QTimer.singleShot(0, self, self._post_context)
             self.update()
-        if kind == event.Type.KeyPress and (self._popup or self._confirming or not self._attached):
-            return True
-        # QWidget normally consumes Tab for focus traversal.
-        if event.type() == event.Type.KeyPress and event.key() == Qt.Key.Key_Tab:
-            self.follow_input()
-            self.input_bytes.emit(b"\t")
+            self.publish()
+        if kind in (event.Type.KeyPress, event.Type.KeyRelease, event.Type.ShortcutOverride):
+            if not self._attached or self._popup or self._confirming or not self.hasFocus():
+                return True
+            chord = _chord(event)
+            if kind == event.Type.ShortcutOverride:
+                if self._handle and chord in self._handle.keymap:
+                    event.accept()
+                    return True
+                return super().event(event)
+            # Tab also goes through this path before QWidget focus traversal.
+            physical = event.nativeScanCode() or event.nativeVirtualKey() or event.key()
+            text = event.text()
+            if text and text.isprintable() and (event.modifiers() & Qt.KeyboardModifier.GroupSwitchModifier
+                                                or chord.mods & (CTRL | ALT) == CTRL | ALT):
+                if kind == event.Type.KeyPress:
+                    self._user_input(text.encode())
+            else:
+                self.key_input(physical, chord, text, repeat=event.isAutoRepeat(),
+                               release=kind == event.Type.KeyRelease)
             return True
         return super().event(event)
 
-    def keyPressEvent(self, event):
-        key = event.key()
-        keys = Qt.Key
-        control = Qt.KeyboardModifier.MetaModifier if sys.platform == "darwin" else Qt.KeyboardModifier.ControlModifier
-        shortcut = Qt.KeyboardModifier.ControlModifier
-        if sys.platform != "darwin":
-            shortcut |= Qt.KeyboardModifier.ShiftModifier
-        if event.modifiers() == shortcut and key in (keys.Key_A, keys.Key_C, keys.Key_V):
-            if key == keys.Key_A:
-                self.select_all()
-            elif key == keys.Key_C:
-                self.copy()
-            else:
-                self.paste()
-            return
-        if event.modifiers() == Qt.KeyboardModifier.ShiftModifier and key in (keys.Key_PageUp, keys.Key_PageDown):
-            self.scroll_by(self.terminal.size[1] * (-1 if key == keys.Key_PageUp else 1))
-            return
-        names = {keys.Key_Up: "Up", keys.Key_Down: "Down", keys.Key_Right: "Right",
-                 keys.Key_Left: "Left", keys.Key_Return: "Return", keys.Key_Enter: "Enter",
-                 keys.Key_Backspace: "BackSpace", keys.Key_Escape: "Escape", keys.Key_Delete: "Delete"}
-        name = chr(key) if keys.Key_A <= key <= keys.Key_Z else names.get(key, "")
-        data = encode_key(self.terminal, name, event.text(), bool(event.modifiers() & control))
-        if data:
-            self.follow_input()
-            self.input_bytes.emit(data)
+    def inputMethodEvent(self, event):
+        if self.owns_keyboard() and event.commitString():
+            self._user_input(event.commitString().encode())
+        event.accept()
