@@ -1,6 +1,10 @@
 # PyRolyze TTY implementation plan
 
-**Status — proposed work breakdown. No implementation started.**
+**Status — all three phases implemented and reviewed.** The original
+checklist below records planned work. For results, exclusions and evidence,
+see [focus and selection](TerminalPhase1-ReviewDecision.md),
+[GRIP and input](TerminalPhase2-ReviewDecision.md) and
+[independent scaling](TerminalPhase3-ReviewDecision.md).
 
 Build the three groups in the [approved design](TerminalPriorityDesign.md)
 at revision `d69fe66b784af0a3f33ce1c39b6b8393ed692ac1`. The
