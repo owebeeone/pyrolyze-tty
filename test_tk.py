@@ -344,6 +344,54 @@ class TkTest(unittest.TestCase):
             self.assertIn("#b9ca4a", colors)
 
     @unittest.skipIf(UNMAPPED, "requires a visible desktop for native Tk key events")
+    def test_reentrant_release(self):
+        from unittest.mock import patch
+        from pyrolyze_tty.controller import Chord, Config, HostAction
+        from types import SimpleNamespace
+        with Terminal(cols=24, rows=6) as t, view(t) as (w, grid):
+            w.update()
+            grid.canvas.focus_force()
+            w.update()
+            event = SimpleNamespace(keycode=120, keysym="F9", time=123, char="", state=0)
+            grid._x11, grid._aqua = True, False
+
+            def press():
+                grid._key(event)
+
+            old = grid.bind_controller("old", lambda event: None)
+            grid.feed(b"\x1b[>3u")
+            grid.key_input(42, Chord("Up"))
+            events = []
+            config = Config(host_action_ids=frozenset({"new"}),
+                            mappings=((Chord("F9"), HostAction("new")),))
+
+            def transfer(data):
+                old.close()
+                grid.bind_controller("new", events.append, config)
+
+            # Set up the pending release after binding retires the initial epoch.
+            grid._pending_key = 42, 120, grid._epoch
+            grid._release_job = grid.after(5, grid._finish_release)
+            with patch.object(grid, "_send", side_effect=transfer) as send:
+                press()
+                self.assertEqual(send.call_count, 1)
+                self.assertFalse(any(e.kind == "request" for e in events))
+                press()
+                self.assertEqual(sum(e.kind == "request" for e in events), 1)
+                self.assertEqual(send.call_count, 1)
+
+            grid.feed(b"\x1b[?1002h\x1b[?1006h")
+            grid.pointer_press(2, 1, 1, 0)
+
+            def dispose(data):
+                grid.detach()
+                t.close()
+
+            with patch.object(grid, "_send", side_effect=dispose):
+                grid._press(SimpleNamespace(state=0, x=1, y=1, num=1))
+            self.assertFalse(grid._attached)
+            self.assertFalse(grid._dragging)
+
     def test_input_ownership(self):
         from unittest.mock import patch
         from pyrolyze_tty.controller import SHIFT, Action, Chord, Command, Config, HostAction, Result

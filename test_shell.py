@@ -34,6 +34,63 @@ def enter(grid, command):
 
 
 class ShellTest(unittest.TestCase):
+    def test_reentrant_release(self):
+        from unittest.mock import patch
+        from pyrolyze_tty.controller import Chord, Config, HostAction
+        from PySide6.QtCore import QEvent, QPointF
+        from PySide6.QtGui import QKeyEvent, QMouseEvent
+        app = QApplication.instance() or QApplication([])
+        with Terminal(cols=24, rows=6) as t:
+            grid = TerminalWidget(t)
+            self.addCleanup(grid.close)
+            grid.show()
+            grid.activateWindow()
+            grid.setFocus()
+            wait_until(grid.owns_keyboard)
+            event = QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_F9, Qt.KeyboardModifier.NoModifier)
+            event.setTimestamp(123)
+
+            def press():
+                with patch.object(QApplication, "platformName", return_value="xcb"):
+                    grid.event(event)
+
+            old = grid.bind_controller("old", lambda event: None)
+            grid.feed(b"\x1b[>3u")
+            grid.key_input(42, Chord("Up"))
+            events = []
+            config = Config(host_action_ids=frozenset({"new"}),
+                            mappings=((Chord("F9"), HostAction("new")),))
+
+            def transfer(data):
+                old.close()
+                grid.bind_controller("new", events.append, config)
+
+            # Set up the pending release after binding retires the initial epoch.
+            grid._pending_key = 42, 120, grid._epoch
+            grid._release_timer.start(5)
+            with patch.object(grid, "_send", side_effect=transfer) as send:
+                press()
+                self.assertEqual(send.call_count, 1)
+                self.assertFalse(any(e.kind == "request" for e in events))
+                press()
+                self.assertEqual(sum(e.kind == "request" for e in events), 1)
+                self.assertEqual(send.call_count, 1)
+
+            grid.feed(b"\x1b[?1002h\x1b[?1006h")
+            grid.pointer_press(2, 1, 1, 0)
+
+            def dispose(data):
+                grid.detach()
+                t.close()
+
+            with patch.object(grid, "_send", side_effect=dispose):
+                left = Qt.MouseButton.LeftButton
+                point = QPointF(25, 25)
+                grid._press(QMouseEvent(QEvent.Type.MouseButtonPress, point, point,
+                                        left, left, Qt.KeyboardModifier.NoModifier))
+            self.assertFalse(grid._attached)
+            self.assertFalse(grid._dragging)
+
     def test_input_ownership(self):
         from unittest.mock import patch
         from PySide6.QtCore import QEvent, QPoint

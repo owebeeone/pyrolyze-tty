@@ -148,9 +148,13 @@ class TkTerminalWidget(tk.Frame, Viewport):
             mods |= SUPER
         return mods
 
+    def _activate_press(self):
+        epoch = self._epoch
+        self.activate()
+        return self._accepts_input() and epoch == self._epoch
+
     def _middle_press(self, event):
-        if self._accepts_input():
-            self.activate()
+        if self._accepts_input() and self._activate_press():
             self.pointer_press(3, event.x, event.y, self._mods(event), physical=event.num)
 
     def _release(self, event):
@@ -161,7 +165,8 @@ class TkTerminalWidget(tk.Frame, Viewport):
         if not self._accepts_input():
             return
         self._dragging = False
-        self.activate()
+        if not self._activate_press():
+            return "break"
         mods = self._mods(event)
         if self._aqua and event.num == 1:
             mods &= ~CTRL
@@ -176,7 +181,8 @@ class TkTerminalWidget(tk.Frame, Viewport):
             return
         if hasattr(self, "popup"):
             self.popup.cancel()
-        self.activate()
+        if not self._activate_press():
+            return "break"
         if self.pointer_press(1, event.x, event.y, self._mods(event), physical=event.num):
             return "break"
         self._dragging = True
@@ -247,14 +253,17 @@ class TkTerminalWidget(tk.Frame, Viewport):
 
     def _finish_release(self):
         self._clear_release()
-        physical, _ = self._pending_key
-        self.key_input(physical, None, release=True)
+        epoch = self._epoch
+        physical, _, pending_epoch = self._pending_key
+        if self._attached and pending_epoch == self._epoch:
+            self.key_input(physical, None, release=True)
+        return self._attached and epoch == self._epoch
 
     def _key_release(self, event):
-        if self._release_job:
-            self._finish_release()
+        if self._release_job and not self._finish_release():
+            return "break"
         if self._accepts_input():
-            self._pending_key = self._physical(event), event.time
+            self._pending_key = self._physical(event), event.time, self._epoch
             if self._x11 and event.time:
                 self._release_job = self.after(5, self._finish_release)
             else:
@@ -267,11 +276,11 @@ class TkTerminalWidget(tk.Frame, Viewport):
         physical = self._physical(event)
         repeat = False
         if self._release_job:
-            if self._pending_key == (physical, event.time):
+            if self._pending_key[:2] == (physical, event.time):
                 self._clear_release()
                 repeat = True
-            else:
-                self._finish_release()
+            elif not self._finish_release():
+                return "break"
         elif not self._x11 and event.time:
             native = aqua_key_repeat() if self._aqua else None
             repeat = physical in self._held if native is None else native

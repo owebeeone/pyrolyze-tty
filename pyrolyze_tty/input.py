@@ -111,9 +111,13 @@ class Input(Controlled):
             self.cancel_pointer()
 
     def pointer_press(self, button, x, y, mods, *, physical=None):
+        """True consumes the press, including cancellation during dispatch."""
+        epoch = self._epoch
         self.cancel_pointer()
+        if not self._attached or self._epoch != epoch:
+            return True
         self._dragging = False
-        if not self._attached or not self._inside(x, y):
+        if not self._inside(x, y):
             return False
         mode = None if mods & SHIFT else self._encoders.mouse_mode()
         self._physical_button = button if physical is None else physical

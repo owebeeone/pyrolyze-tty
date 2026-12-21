@@ -259,7 +259,10 @@ class TerminalWidget(Grid):
             mods &= ~CTRL
         x, y = self._point(event)
         if self._inside(x, y):
+            epoch = self._epoch
             self._activate()
+            if not self._attached or epoch != self._epoch:
+                return
             if self.pointer_press(button, x, y, mods, physical=event.button()):
                 self._context_press = button == 2
                 return
@@ -369,7 +372,10 @@ class TerminalWidget(Grid):
             if press and self._pending_key[:2] == (physical, event.timestamp()):
                 self._release_timer.stop()
                 return True
+            epoch = self._epoch
             self._finish_release()
+            if epoch != self._epoch or not self._attached:
+                return None
         if not press:
             self._pending_key = physical, event.timestamp(), self._epoch
             self._release_timer.start(5)
@@ -414,6 +420,8 @@ class TerminalWidget(Grid):
                 repeat = event.isAutoRepeat()
                 if event.timestamp() and QApplication.platformName() == "xcb" and not repeat:
                     repeat = self._x_repeat(event, physical)
+                    if repeat is None:
+                        return True
                 if kind == event.Type.KeyPress:
                     repeat |= self._repeat.consume(event.nativeVirtualKey())
                 self.key_input(physical, chord, text, repeat=repeat,
