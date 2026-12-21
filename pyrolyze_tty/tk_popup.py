@@ -1,34 +1,42 @@
 """Native adapter for Tk menu entries, which have no widget of their own."""
 from time import monotonic
-from tkinter import StringVar
+from tkinter import StringVar, font
 
 from pyrolyze.api import UIElement
 from pyrolyze_tk.engine import TkinterWidgetEngine
 from pyrolyze_tk.generated_library import TkinterUiLibrary as Tk
 
 from .controller import Action, Command
+from .core import ResizeMode, font_choices
 from .menu import presentation
 
 
 class Popup:
-    def __init__(self, window, **defaults):
-        # A Tk popup needs its own mount outside the frame's pack layout.
-        self.engine = TkinterWidgetEngine(Tk.WIDGET_SPECS, default_root_master=window)
-        self.window = window
+    def __init__(self, frame, theme):
+        fixed = font.nametofont("TkFixedFont", root=frame)
+        self.families = font_choices(fixed.actual("family"), font.families(frame))
+        defaults = dict(font=self.families[0], theme=theme, resize=ResizeMode.PAUSE.name)
+        self.groups = {key: StringVar(master=frame, value=value) for key, value in defaults.items()}
         self._pending = None
-        self.groups = {key: StringVar(master=window, value=value) for key, value in defaults.items()}
-
-    def mount(self):
-        node = self.engine.mount(UIElement("Menu", {"master": self.window, "tearoff": False}))
-        self.widget = node.widget
+        # A popup belongs to the mounted frame but stays outside its pack layout.
+        self.engine = TkinterWidgetEngine(Tk.WIDGET_SPECS, default_root_master=frame)
+        self.node = self.engine.mount(UIElement("Menu", {"master": frame, "tearoff": False}))
+        self.widget = self.node.widget
         self.widget.bind("<Unmap>", self._closed)
         self.commands = {}
         self.widget.configure(postcommand=self.prepare)
-        return lambda: self.engine.unmount(node)
+
+    def close(self):
+        self.cancel()
+        self.engine.unmount(self.node)
 
     def radio(self, group, label, value, select):
         self.widget.add_radiobutton(label=label, value=value, variable=self.groups[group],
                                     command=lambda: select(value))
+
+    def font_items(self, select):
+        for family in self.families:
+            self.radio("font", family, family, select)
 
     def command(self, action, label):
         def invoke():

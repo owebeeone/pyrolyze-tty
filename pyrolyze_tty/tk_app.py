@@ -32,8 +32,7 @@ def tk_scripts():
 def view(terminal, *, theme="dark"):
     with tk_scripts():
         surface = TerminalSurface(terminal, theme)
-        root = mount_root(shell_window, surface, configure_store=surface.configure,
-                          title="PyRolyze TTY · Tk")
+        root = mount_root(shell_window, surface, title="PyRolyze TTY · Tk")
     try:
         window = root.host.root
         window.protocol("WM_DELETE_WINDOW", window.quit)

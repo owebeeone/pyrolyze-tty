@@ -54,6 +54,10 @@ class GrythTest(unittest.TestCase):
                 scale, font = grid.scales
                 self.assertEqual(grid.metrics.font_pixels, max(9, round(15 * scale * font / 10 * .88)))
                 if backend == "tk":
+                    popup = grid.popup
+                    self.assertIs(popup.widget.master, grid.master)
+                    popup.prepare()
+                    self.assertEqual(popup.widget.entrycget(4, "label"), popup.families[0])
                     self.assertEqual(grid.normal.measure("i"), grid.normal.measure("W"))
                 else:
                     from PySide6.QtGui import QFontMetrics
