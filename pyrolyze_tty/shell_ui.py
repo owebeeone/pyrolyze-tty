@@ -22,6 +22,7 @@ def terminal_menu(surface, choose_theme):
             with mount(Qt.mounts.action):
                 Qt.CQAction("Copy", enabled=False, on_mount=surface.mount_copy, on_triggered=surface.copy)
                 Qt.CQAction("Paste", on_triggered=surface.paste)
+                Qt.CQAction("Select All", on_triggered=surface.select_all)
                 Qt.CQAction("", separator=True)
                 for family in keyed(families, key=lambda name: name):
                     Qt.CQAction(family, checkable=True, checked=family == families[0],
@@ -106,21 +107,22 @@ class TerminalSurface:
         self.copy_action.setEnabled(self.grid.can_copy)
 
     def popup(self, pos):
-        self.grid.window().activateWindow()
-        self.grid.setFocus(NativeQt.FocusReason.MouseFocusReason)
-        self.menu.popup(self.grid.mapToGlobal(pos))
+        self.grid.request_context(pos, self.menu)
 
     def set_theme(self, theme):
         self.theme = theme
         if hasattr(self, "grid"):
             self.grid.set_theme(theme)
 
+    def select_all(self):
+        self.grid.select_all()
+
     def copy(self):
         self.grid.copy()
 
     def paste(self):
-        self.grid.paste()
         self.grid.setFocus()
+        self.grid.paste()
 
     def set_font(self, family):
         self.grid.set_font_family(family)

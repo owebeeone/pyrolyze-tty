@@ -34,10 +34,87 @@ def enter(grid, command):
 
 
 class ShellTest(unittest.TestCase):
+    def test_activation_and_menu(self):
+        from unittest.mock import patch
+        from PySide6.QtCore import QPoint
+        from PySide6.QtGui import QContextMenuEvent
+        from PySide6.QtWidgets import QHBoxLayout, QMenu, QWidget
+        app = QApplication.instance() or QApplication([])
+        with Terminal(cols=18, rows=5) as first, Terminal(cols=18, rows=5) as second:
+            host = QWidget()
+            layout = QHBoxLayout(host)
+            a, b = TerminalWidget(first), TerminalWidget(second)
+            layout.addWidget(b)
+            if app.platformName() == "offscreen":
+                layout.addWidget(a)
+            menu = QMenu(host)
+            menu.addAction("Test")
+            b.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+            b.customContextMenuRequested.connect(lambda pos: b.request_context(pos, menu))
+            shown, sent = [], []
+            menu.aboutToShow.connect(lambda: shown.append(True))
+            a.input_bytes.connect(lambda data: sent.append(("a", data)))
+            b.input_bytes.connect(lambda data: sent.append(("b", data)))
+            host.resize(600, 240)
+            host.show()
+            a.show()
+            point = QPoint(25, 25)
+            try:
+                b.feed(b"one two three\r")
+                b.select_at(0, 0, start=True, word=True)
+                for theme in ("dark", "light"):
+                    b.set_theme(theme)
+                    a.activateWindow()
+                    a.setFocus()
+                    wait_until(a.owns_keyboard)
+                    # The right edge is painted only for a hollow cursor.
+                    def right_edge():
+                        image = b.grab().toImage()
+                        scale = image.devicePixelRatio()
+                        return image.pixelColor(int((23 + b.cw) * scale), int(25 * scale)).name()
+                    self.assertEqual(right_edge(), b.theme.cursor)
+                    QTest.mouseClick(b, Qt.MouseButton.RightButton, pos=point)
+                    wait_until(menu.isVisible)
+                    app.sendEvent(b, QContextMenuEvent(QContextMenuEvent.Reason.Mouse, point, b.mapToGlobal(point)))
+                    self.assertEqual(shown, [True])
+                    self.assertEqual(b.selected_text(), "one")
+                    self.assertEqual(right_edge(), b.theme.cursor)
+                    QTest.keyClick(menu, Qt.Key.Key_Down)
+                    QTest.keyClick(menu, Qt.Key.Key_Escape)
+                    wait_until(b.owns_keyboard)
+                    self.assertNotEqual(right_edge(), b.theme.cursor)
+                    self.assertFalse(sent)
+                    shown.clear()
+                    layout.addWidget(a)
+                QTest.keyClicks(app.focusWidget(), "x")
+                self.assertEqual(sent, [("b", b"x")])
+                b.feed(b"\x1b[?25l")
+                self.assertIsNone(b.cursor)
+                # A lost activation must not post after a later interaction.
+                with patch.object(b, "_activate"):
+                    a.setFocus()
+                    b.request_context(point, menu)
+                    QTest.qWait(550)
+                b.setFocus()
+                QTest.qWait(30)
+                self.assertFalse(shown)
+                QTest.mouseClick(b, Qt.MouseButton.RightButton, pos=point)
+                wait_until(menu.isVisible)
+                menu.hide()
+                a.setFocus()
+                QTest.qWait(30)
+                self.assertIs(host.focusWidget(), a)
+            finally:
+                menu.close()
+                a.detach()
+                b.detach()
+                host.close()
+                a.close()
+
     def test_terminal_menu(self):
         with session() as (root, grid, child):
             menu = next(a.menu() for a in root.widget.actions() if a.objectName() == "terminalAction")
-            actions = menu.actions()[3:]
+            actions = menu.actions()[4:]
             self.assertIs(grid.resize_mode, ResizeMode.PAUSE)
             self.assertTrue(actions[-1].isChecked())
             for action, mode in zip(actions[-3:], ResizeMode, strict=True):
@@ -49,8 +126,11 @@ class ShellTest(unittest.TestCase):
             if len(actions) < 2:
                 self.skipTest("No alternate monospace font")
             original = grid.font().family()
+            root.widget.activateWindow()
+            grid.setFocus()
+            wait_until(grid.owns_keyboard)
             grid.customContextMenuRequested.emit(grid.rect().center())
-            self.assertTrue(menu.isVisible())
+            wait_until(menu.isVisible)
             menu.hide()
             for action in reversed(actions):
                 action.trigger()
@@ -103,6 +183,18 @@ class ShellTest(unittest.TestCase):
                 clipboard = app.clipboard.return_value
                 actions[0].trigger()
                 clipboard.setText.assert_called_once_with("history")
+                actions[2].trigger()
+                self.assertEqual(clipboard.setText.call_count, 1)
+                self.assertTrue(grid.selected_text().startswith("history\nrow"))
+                grid.clear_selection()
+                shortcut = Qt.KeyboardModifier.ControlModifier
+                if sys.platform != "darwin":
+                    shortcut |= Qt.KeyboardModifier.ShiftModifier
+                QTest.keyClick(grid, Qt.Key.Key_A, shortcut)
+                QTest.keyClick(grid, Qt.Key.Key_C, shortcut)
+                self.assertEqual(clipboard.setText.call_count, 2)
+                self.assertEqual(clipboard.setText.call_args.args, (grid.selected_text(),))
+                self.assertTrue(grid.selected_text().startswith("history\nrow"))
                 clipboard.text.return_value = "abc"
                 sent = []
                 grid.input_bytes.connect(sent.append)

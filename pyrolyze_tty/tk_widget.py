@@ -2,6 +2,7 @@
 import tkinter as tk
 from tkinter import font, messagebox
 
+from ._activation import application_active
 from .viewport import Viewport, paste_bytes
 from .core import BACKGROUND, DARK, MARGIN, resolve_theme, PADDING, ResizeMode, encode_key, snapshot
 
@@ -18,6 +19,9 @@ class TkTerminalWidget(tk.Frame, Viewport):
         self.on_resize = on_resize
         self._pending = None
         self._attached = True
+        self._menu_open = self._confirming = False
+        self._dragging = False
+        self.cursor = None
         fixed = font.nametofont("TkFixedFont", root=self)
         self.normal = font.Font(root=self, family=fixed.actual("family"), size=-17)
         self.bold = font.Font(root=self, family=fixed.actual("family"), size=-17, weight="bold")
@@ -30,9 +34,12 @@ class TkTerminalWidget(tk.Frame, Viewport):
                                 borderwidth=0, highlightthickness=0)
         self.canvas.bind("<Button-1>", self._press)
         self.canvas.bind("<Double-Button-1>", lambda e: self._press(e, word=True))
-        self.canvas.bind("<B1-Motion>", lambda e: self.select_at(e.x, e.y))
+        self.canvas.bind("<B1-Motion>", lambda e: self._dragging and self.select_at(e.x, e.y))
         self.canvas.bind("<MouseWheel>", lambda e: self.scroll_by(-3 if e.delta > 0 else 3))
         system = self.tk.call("tk", "windowingsystem")
+        self._aqua = system == "aqua"
+        for event in ("<FocusIn>", "<FocusOut>", "<Activate>", "<Deactivate>"):
+            self.canvas.bind(event, self._focus_changed)
         self._tracking = self._tracking_timer = None
         if system == "aqua":
             from . import _tk_tracking
@@ -41,7 +48,7 @@ class TkTerminalWidget(tk.Frame, Viewport):
         if system == "x11":
             self.canvas.bind("<Button-4>", lambda e: self.scroll_by(-3))
             self.canvas.bind("<Button-5>", lambda e: self.scroll_by(3))
-        for key, callback in (("c", self.copy), ("v", self.paste)):
+        for key, callback in (("a", self._select_all), ("c", self.copy), ("v", self.paste)):
             sequence = f"<Command-{key}>" if system == "aqua" else f"<Control-Shift-{key.upper()}>"
             self.canvas.bind(sequence, callback)
         self.canvas.bind("<Shift-Prior>", lambda e: self._page(-1))
@@ -66,12 +73,34 @@ class TkTerminalWidget(tk.Frame, Viewport):
         self.canvas.configure(background=self.theme.background)
         self.refresh()
 
+    def activate(self):
+        if self._aqua:
+            application_active(request=True)
+        self.canvas.focus_force()
+
+    def owns_keyboard(self):
+        return (self._attached and not self._menu_open and not self._confirming
+                and self.focus_get() is self.canvas and (not self._aqua or application_active()))
+
+    def _focus_changed(self, event):
+        if self._attached:
+            self._draw_cursor()
+
     def _press(self, event, word=False):
-        self.canvas.focus_set()
+        if not self._attached:
+            return
+        if hasattr(self, "popup"):
+            self.popup.cancel()
+        self.activate()
+        self._dragging = True
         self.select_at(event.x, event.y, start=True, word=word)
 
     def _page(self, direction):
         self.scroll_by(direction * self.terminal.size[1])
+        return "break"
+
+    def _select_all(self, event):
+        self.select_all()
         return "break"
 
     def copy(self, event=None):
@@ -88,8 +117,16 @@ class TkTerminalWidget(tk.Frame, Viewport):
             return "break"
 
         def confirm():
-            return messagebox.askyesno("Paste into terminal",
-                "This paste may run commands. Continue?", parent=self, default="no")
+            self._confirming = True
+            self._draw_cursor()
+            try:
+                accepted = messagebox.askyesno("Paste into terminal",
+                    "This paste may run commands. Continue?", parent=self, default="no")
+                return accepted and self._attached
+            finally:
+                self._confirming = False
+                if self._attached:
+                    self._draw_cursor()
 
         data = paste_bytes(self.terminal, text, confirm)
         if data:
@@ -102,6 +139,8 @@ class TkTerminalWidget(tk.Frame, Viewport):
             self.on_input(data)
 
     def _key(self, event):
+        if self._menu_open or self._confirming or not self._attached:
+            return "break"
         name = "Enter" if event.keysym == "KP_Enter" else event.keysym
         data = encode_key(self.terminal, name, event.char, bool(event.state & 4))
         if data:
@@ -162,14 +201,25 @@ class TkTerminalWidget(tk.Frame, Viewport):
             if text and text != " ":
                 canvas.create_text(x * self.cw, y * self.ch + 2, anchor="nw", text=text,
                                    font=self.bold if bold else self.normal, fill=fg, tags="glyph")
-        if cursor is not None:
-            x, y = cursor
-            canvas.create_rectangle(x * self.cw, y * self.ch, x * self.cw + 2, (y + 1) * self.ch,
-                                    fill=self.theme.cursor, outline="", tags="cursor")
+        self.cursor = cursor
+        self._draw_cursor()
 
         if self.on_scroll:
             self.on_scroll(self.scroll_state)
         self.refresh_selection()
+
+    def _draw_cursor(self):
+        self.canvas.delete("cursor")
+        if self.cursor is None:
+            return
+        col, row = self.cursor
+        x, y = col * self.cw, row * self.ch
+        if self.owns_keyboard():
+            self.canvas.create_rectangle(x, y, x + 2, y + self.ch, fill=self.theme.cursor,
+                                         outline="", tags="cursor")
+        else:
+            self.canvas.create_rectangle(x, y, x + self.cw - 1, y + self.ch - 1, fill="",
+                                         outline=self.theme.cursor, tags="cursor")
 
     def refresh_selection(self):
         canvas = self.canvas
@@ -183,6 +233,8 @@ class TkTerminalWidget(tk.Frame, Viewport):
     def detach(self):
         if self._attached:
             self._attached = False
+            if hasattr(self, "popup"):
+                self.popup.cancel()
             self._cancel_resize()
             self.terminal.on_reply(None)
             self.on_input = self.on_resize = self.on_scroll = self.on_copy_available = None

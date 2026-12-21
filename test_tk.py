@@ -69,6 +69,52 @@ class TkTest(unittest.TestCase):
             self.assertNotIn(pending, tracking._callbacks)
 
     @unittest.skipIf(UNMAPPED, "requires a mapped surface")
+    def test_activation_and_menu(self):
+        import tkinter as tk
+        from unittest.mock import patch
+        with Terminal(cols=32, rows=6) as terminal, view(terminal) as (window, grid):
+            canvas = grid.canvas
+            grid.feed(b"one two three\r")
+            sent = []
+            grid.on_input = sent.append
+            trigger = (grid.event_info("<<ContextMenu>>") or ("<Button-3>",))[0]
+            for other, theme in ((tk.Toplevel(window), "dark"), (window, "light")):
+                grid.set_theme(theme)
+                grid.select_at(0, 0, start=True, word=True)
+                window.update()
+                other.focus_force()
+                window.update()
+                self.assertEqual(canvas.itemcget("cursor", "outline"), grid.theme.cursor)
+                self.assertEqual(canvas.itemcget("cursor", "fill"), "")
+
+                def navigate(x, y):
+                    self.assertIs(window.focus_get(), canvas)
+                    self.assertEqual(canvas.itemcget("cursor", "outline"), grid.theme.cursor)
+                    self.assertEqual(grid.selected_text(), "one")
+                    for key in ("Down", "Escape"):
+                        canvas.event_generate(f"<KeyPress-{key}>")
+                    self.assertFalse(sent)
+
+                with patch.object(grid.popup.widget, "tk_popup", side_effect=navigate) as popup:
+                    canvas.event_generate(trigger, x=5, y=5)
+                    wait(window, grid, lambda: popup.called)
+                    popup.assert_called_once()
+                window.update()
+                self.assertEqual(canvas.itemcget("cursor", "fill"), grid.theme.cursor)
+                canvas.event_generate("<KeyPress-x>")
+                self.assertEqual(sent.pop(), b"x")
+            grid.feed(b"\x1b[?25l")
+            window.focus_force()
+            window.update()
+            self.assertFalse(canvas.find_withtag("cursor"))
+            with patch.object(grid, "activate"), patch.object(grid.popup.widget, "tk_popup") as popup:
+                canvas.event_generate(trigger, x=5, y=5)
+                grid.detach()
+                window.update()
+                self.assertIsNone(grid.popup._pending)
+                popup.assert_not_called()
+
+    @unittest.skipIf(UNMAPPED, "requires a mapped surface")
     def test_terminal_menu(self):
         from unittest.mock import patch
         with session() as (window, grid, child):
@@ -80,14 +126,15 @@ class TkTest(unittest.TestCase):
             for index, mode in enumerate(ResizeMode, end - 2):
                 menu.invoke(index)
                 self.assertIs(grid.resize_mode, mode)
-            if end != 11:
+            if end != 12:
                 self.skipTest("No alternate monospace font")
             if grid.event_info("<<ContextMenu>>"):
                 with patch.object(menu, "tk_popup") as popup:
                     grid.canvas.event_generate(grid.event_info("<<ContextMenu>>")[0], x=10, y=10)
+                    wait(window, grid, lambda: popup.called)
                     popup.assert_called_once()
             original = grid.normal.actual("family")
-            for index in (4, 3):
+            for index in (5, 4):
                 menu.invoke(index)
                 self.assertEqual(grid.normal.actual("family"), menu.entrycget(index, "label"))
                 self.assertEqual(grid.bold.actual("family"), grid.normal.actual("family"))
@@ -126,6 +173,7 @@ class TkTest(unittest.TestCase):
                 with patch.object(menu, "tk_popup") as popup:
                     trigger = grid.event_info("<<ContextMenu>>") or ("<Button-3>",)
                     grid.event_generate(trigger[0], x=5, y=5)
+                    wait(window, grid, lambda: popup.called)
                     popup.assert_called_once()
                 window.update()
                 self.assertIs(window.focus_get(), grid.canvas)
@@ -142,6 +190,15 @@ class TkTest(unittest.TestCase):
                     grid.canvas.event_generate("<KeyPress-Shift_L>")
                     grid.canvas.event_generate("<Command-c>" if aqua else "<Control-Shift-C>")
                     self.assertEqual(put.call_count, 2)
+                menu.invoke(2)
+                self.assertTrue(grid.selected_text().startswith("history\nrow"))
+                self.assertEqual(put.call_count, 2 if not UNMAPPED else 1)
+                if not UNMAPPED:
+                    grid.clear_selection()
+                    grid.canvas.event_generate("<Command-a>" if aqua else "<Control-Shift-A>")
+                    grid.canvas.event_generate("<Command-c>" if aqua else "<Control-Shift-C>")
+                    self.assertTrue(grid.selected_text().startswith("history\nrow"))
+                    self.assertEqual(put.call_args.args, (grid.selected_text(),))
             sent = []
             grid.on_input = sent.append
             with patch.object(grid, "clipboard_get", return_value="abc"):

@@ -6,6 +6,57 @@ from pyrolyze_tty.viewport import Viewport, paste_bytes
 
 
 class ViewportTest(unittest.TestCase):
+    def test_select_all_history_snapshot(self):
+        with Terminal(cols=6, rows=3) as terminal:
+            view = Viewport()
+            view.terminal = terminal
+            view.cw = view.ch = 1
+            view.refresh = view.refresh_selection = lambda: None
+            changes = []
+            view.on_copy_available = changes.append
+            for data in (b"", b"   "):
+                view.feed(data)
+                view.select_all()
+                self.assertFalse(view.selection())
+            text = "abc界defghi\none\ntwo\nthree\nlast"
+            view.feed(b"\r" + text.replace("\n", "\r\n").encode())
+            view.scroll_to(1)
+            view.select_at(1, 1, start=True, word=True)
+            view.select_all()
+            self.assertIsNone(view._word_anchor)
+            self.assertEqual(view.scroll_state.offset, 1)
+            self.assertEqual(view.highlight(), [(0, y, 6) for y in range(3)])
+            self.assertEqual(view.selected_text(), text)
+            view.feed(b"\r\nnew")
+            view.resize_grid(58, 52, lambda *_: None)
+            view.scroll_to(0)
+            self.assertEqual(view.selected_text(), text)
+            self.assertEqual(changes, [True])
+            view.feed(b"\x1b[3J")
+            self.assertFalse(view.can_copy)
+            view.feed(b"\x1b[?1049h\x1b[Halternate")
+            view.select_all()
+            self.assertEqual(view.selected_text(), "alternate")
+            view.feed(b"\x1b[?1049l")
+            self.assertFalse(view.selection())
+            self.assertEqual(changes, [True, False, True, False])
+
+    def test_selection_tracking_failure_does_not_drop_output(self):
+        from unittest.mock import patch
+        from ghostty._ffi import GhosttyError
+        from pyrolyze_tty.viewport import _track_cell
+        with Terminal(cols=6, rows=3) as terminal:
+            view = Viewport()
+            view.terminal = terminal
+            view.refresh = view.refresh_selection = lambda: None
+            view.feed(b"abc")
+            view.select_all()
+            with patch("pyrolyze_tty.viewport._track_cell",
+                       side_effect=[_track_cell(terminal, (0, 0)), GhosttyError("unavailable")]):
+                view.feed(b"d")
+            self.assertFalse(view.can_copy)
+            self.assertEqual(terminal.text().strip(), "abcd")
+
     def test_wrapped_reverse_selection(self):
         with Terminal(cols=5, rows=3) as terminal:
             terminal.feed(b"abcdefgh\r\nxyz\r\nend")

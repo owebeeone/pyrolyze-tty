@@ -32,6 +32,7 @@ def terminal_menu(menu, families, surface, choose_theme):
     use_mount(menu.mount)
     command(menu, "Copy", surface.copy, enabled=lambda: surface.grid.can_copy)
     command(menu, "Paste", surface.paste)
+    command(menu, "Select All", surface.select_all)
     separator(menu)
     for family in keyed(families, key=lambda name: name):
         radio_item(menu, "font", family, family, surface.set_font)
@@ -81,7 +82,7 @@ class TerminalSurface:
     def attach(self, frame, menu):
         self.grid = TkTerminalWidget(frame, self.terminal)
         self.grid.pack(fill="both", expand=True)
-        menu.bind(self.grid.canvas, self.grid)
+        menu.bind(self.grid)
         self.grid.popup = menu
         self.grid.on_scroll = self.sync_bar
         self.grid.set_theme(self.theme)
@@ -108,17 +109,18 @@ class TerminalSurface:
             self.grid.set_theme(theme)
             self.grid.popup.groups["theme"].set(theme)
 
+    def select_all(self):
+        self.grid.select_all()
+
     def copy(self):
         self.grid.copy()
 
     def paste(self):
-        self.grid.paste()
         self.grid.canvas.focus_set()
+        self.grid.paste()
 
     def set_font(self, family):
         self.grid.set_font_family(family)
-        self.grid.canvas.focus_set()
 
     def set_mode(self, name):
         self.grid.resize_mode = ResizeMode[name]
-        self.grid.canvas.focus_set()

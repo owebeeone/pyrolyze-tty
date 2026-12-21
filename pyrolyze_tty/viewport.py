@@ -1,7 +1,7 @@
 """Shared viewport, selection and clipboard encoding for both native views."""
 from typing import NamedTuple
 
-from ghostty._ffi import check, ffi, lib, union_fn
+from ghostty._ffi import GhosttyError, check, ffi, lib, union_fn
 from ghostty.core import init_sized, read_bytes
 
 from .core import PADDING
@@ -96,12 +96,21 @@ class Viewport:
         try:
             for cell in points:
                 if cell is not None and cell not in refs:
-                    refs[cell] = _track_cell(self.terminal, cell)
+                    try:
+                        refs[cell] = _track_cell(self.terminal, cell)
+                    except GhosttyError:
+                        self.clear_selection()
+                        operation(*args)
+                        return
             operation(*args)
             if screen != self.terminal.get("active_screen", "GhosttyTerminalScreen"):
                 self.clear_selection()
                 return
-            moved = {cell: _position(ref) for cell, ref in refs.items()}
+            try:
+                moved = {cell: _position(ref) for cell, ref in refs.items()}
+            except GhosttyError:
+                self.clear_selection()
+                return
         finally:
             for ref in refs.values():
                 lib.ghostty_tracked_grid_ref_free(ref)
@@ -177,6 +186,19 @@ class Viewport:
             self.scroll_to(state.bottom)
         elif had_selection:
             self.refresh()
+
+    def select_all(self):
+        """Select the active screen including retained history, without scrolling."""
+        rows = self.scroll_state.total
+        cols, _ = self.terminal.size
+        self._word_anchor = None
+        if rows and cols:
+            self._selection_anchor = (0, 0)
+            self.extent = (rows - 1, cols - 1)
+            self._update_copy()
+        if not rows or not cols or not self.can_copy:
+            self.clear_selection()
+        self.refresh_selection()
 
     def select_at(self, x, y, *, start=False, word=False):
         cols, rows = self.terminal.size

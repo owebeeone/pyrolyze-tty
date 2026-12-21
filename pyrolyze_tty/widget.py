@@ -6,6 +6,7 @@ from PySide6.QtGui import QColor, QFontDatabase, QFontMetrics, QPainter
 from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import QApplication, QMessageBox, QWidget
 
+from ._activation import application_active
 from .viewport import Viewport, paste_bytes
 from .core import BACKGROUND, DARK, MARGIN, resolve_theme, PADDING, ResizeMode, encode_key, snapshot
 
@@ -19,6 +20,9 @@ def default_font():
 
 
 class Grid(QWidget, Viewport):
+    def owns_keyboard(self):
+        return True  # Render-only preview.
+
     theme = DARK
     padding = PADDING
     padding_color = QColor(BACKGROUND)
@@ -88,7 +92,12 @@ class Grid(QWidget, Viewport):
                     painter.drawText(x * self.cw, y * self.ch + self.baseline, text)
             if self.cursor is not None:
                 x, y = self.cursor
-                painter.fillRect(x * self.cw, y * self.ch, 2, self.ch, QColor(self.theme.cursor))
+                color = QColor(self.theme.cursor)
+                if self.owns_keyboard():
+                    painter.fillRect(x * self.cw, y * self.ch, 2, self.ch, color)
+                else:
+                    painter.setPen(color)
+                    painter.drawRect(x * self.cw, y * self.ch, self.cw - 1, self.ch - 1)
 
 
 class TerminalWidget(Grid):
@@ -101,6 +110,16 @@ class TerminalWidget(Grid):
 
     def __init__(self, terminal: Terminal, parent=None):
         super().__init__(terminal, parent)
+        self._attached = True
+        self._context = None
+        self._popup = None
+        self._context_press = False
+        self._dragging = False
+        self._confirming = False
+        self._activation_timer = QTimer(self)
+        self._activation_timer.setSingleShot(True)
+        self._activation_timer.timeout.connect(self.cancel_context)
+        QApplication.instance().applicationStateChanged.connect(self._application_changed)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self._resize_timer = QTimer(self)
         self._resize_timer.setSingleShot(True)
@@ -112,6 +131,59 @@ class TerminalWidget(Grid):
         self.padding_color = QColor(self.theme.margin)
         self.refresh()
 
+    def owns_keyboard(self):
+        return (self._attached and not self._popup and not self._confirming
+                and self.hasFocus() and self.isActiveWindow()
+                and not QApplication.activePopupWidget()
+                and QApplication.applicationState() == Qt.ApplicationState.ApplicationActive
+                and (QApplication.platformName() != "cocoa" or application_active()))
+
+    def _application_changed(self, state):
+        if not self._attached:
+            return
+        if state == Qt.ApplicationState.ApplicationActive:
+            self._post_context()
+        else:
+            self.cancel_context()
+            if self._popup:
+                self._popup.close()
+        self.update()
+
+    def _activate(self):
+        if QApplication.platformName() == "cocoa":
+            application_active(request=True)
+        self.window().activateWindow()
+        self.setFocus(Qt.FocusReason.MouseFocusReason)
+
+    def cancel_context(self):
+        self._activation_timer.stop()
+        self._context = None
+
+    def request_context(self, pos, menu):
+        if not self._attached or self._popup or self._context:
+            return
+        self._dragging = False
+        self._context = (self.mapToGlobal(pos), menu)
+        self._activation_timer.start(500)
+        self._activate()
+        self._post_context()
+
+    def _post_context(self):
+        if self._context and self.owns_keyboard():
+            point, menu = self._context
+            self.cancel_context()
+            self._popup = menu
+            menu.aboutToHide.connect(self._popup_closed)
+            self.update()
+            menu.popup(point)
+
+    def _popup_closed(self):
+        self._popup.aboutToHide.disconnect(self._popup_closed)
+        self._popup = None
+        # Qt restores pre-popup focus. Explicitly setting focus here would
+        # steal it from a pane chosen during dismissal.
+        self.update()
+
     def mouseDoubleClickEvent(self, event):
         self._press(event, word=True)
 
@@ -119,13 +191,25 @@ class TerminalWidget(Grid):
         self._press(event)
 
     def _press(self, event, word=False):
-        if event.button() == Qt.MouseButton.LeftButton:
-            self.setFocus(Qt.FocusReason.MouseFocusReason)
+        self.cancel_context()
+        self._dragging = False
+        left = event.button() == Qt.MouseButton.LeftButton
+        self._context_press = (event.button() == Qt.MouseButton.RightButton or
+                               (sys.platform == "darwin" and left and
+                                bool(event.modifiers() & Qt.KeyboardModifier.MetaModifier)))
+        if self._context_press:
+            if self.contextMenuPolicy() == Qt.ContextMenuPolicy.CustomContextMenu:
+                self.customContextMenuRequested.emit(event.position().toPoint())
+            else:
+                self._activate()
+        elif left:
+            self._activate()
+            self._dragging = True
             point = event.position().toPoint()
             self.select_at(point.x() - self.padding, point.y() - self.padding, start=True, word=word)
 
     def mouseMoveEvent(self, event):
-        if event.buttons() & Qt.MouseButton.LeftButton:
+        if self._dragging and event.buttons() & Qt.MouseButton.LeftButton:
             point = event.position().toPoint()
             self.select_at(point.x() - self.padding, point.y() - self.padding)
 
@@ -142,9 +226,18 @@ class TerminalWidget(Grid):
 
     def paste(self):
         def confirm():
-            return QMessageBox.question(self, "Paste into terminal",
-                "This paste may run commands. Continue?", QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                QMessageBox.StandardButton.No) == QMessageBox.StandardButton.Yes
+            self._confirming = True
+            self.update()
+            try:
+                result = QMessageBox.question(
+                    self, "Paste into terminal", "This paste may run commands. Continue?",
+                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                    QMessageBox.StandardButton.No)
+                return self._attached and result == QMessageBox.StandardButton.Yes
+            finally:
+                self._confirming = False
+                if self._attached:
+                    self.update()
 
         data = paste_bytes(self.terminal, QApplication.clipboard().text(), confirm)
         if data:
@@ -165,11 +258,28 @@ class TerminalWidget(Grid):
 
     def detach(self):
         """Stop pending callbacks before closing the caller-owned terminal."""
+        self._attached = False
+        self.cancel_context()
+        if self._popup:
+            self._popup.close()
         self.on_scroll = self.on_copy_available = None
         self._resize_timer.stop()
         self.terminal.on_reply(None)
 
     def event(self, event):
+        kind = event.type()
+        if kind == event.Type.ContextMenu and self._context_press and event.reason() == event.Reason.Mouse:
+            self._context_press = False
+            return True
+        if kind in (event.Type.FocusIn, event.Type.FocusOut, event.Type.WindowActivate,
+                    event.Type.WindowDeactivate, event.Type.Hide) and hasattr(self, "_attached"):
+            if kind in (event.Type.FocusOut, event.Type.WindowDeactivate, event.Type.Hide):
+                self.cancel_context()
+            elif self._context:
+                QTimer.singleShot(0, self, self._post_context)
+            self.update()
+        if kind == event.Type.KeyPress and (self._popup or self._confirming or not self._attached):
+            return True
         # QWidget normally consumes Tab for focus traversal.
         if event.type() == event.Type.KeyPress and event.key() == Qt.Key.Key_Tab:
             self.follow_input()
@@ -184,8 +294,10 @@ class TerminalWidget(Grid):
         shortcut = Qt.KeyboardModifier.ControlModifier
         if sys.platform != "darwin":
             shortcut |= Qt.KeyboardModifier.ShiftModifier
-        if event.modifiers() == shortcut and key in (keys.Key_C, keys.Key_V):
-            if key == keys.Key_C:
+        if event.modifiers() == shortcut and key in (keys.Key_A, keys.Key_C, keys.Key_V):
+            if key == keys.Key_A:
+                self.select_all()
+            elif key == keys.Key_C:
                 self.copy()
             else:
                 self.paste()

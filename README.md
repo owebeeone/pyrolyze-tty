@@ -61,7 +61,17 @@ window has its own setting.
 
 ## Selection and history
 
-Clicking to select gives the terminal keyboard focus. Drag across cells
+Click or right-click to focus a terminal. A vertical bar marks the typing
+target. An unfocused terminal shows a hollow outline unless the program
+has hidden the cursor. Use arrows and Enter in the popup, or Escape to
+dismiss it.
+
+Choose Select All, press Command+A on macOS or Ctrl+Shift+A elsewhere,
+or call `widget.select_all()`. This selects the active screen and its
+retained history without scrolling or changing the clipboard. Ctrl+A
+still reaches the shell. Use Copy to put the selected text on the clipboard.
+
+Drag across cells
 or double-click a word and drag in either direction to select whole words.
 Copy is enabled when the selection contains copyable text. Read
 `widget.can_copy` for the initial state and assign a function to
