@@ -95,19 +95,43 @@ class GrythTest(unittest.TestCase):
                 self.assertEqual(control.styleSheet(), settings.verticalScrollBar().styleSheet())
             field = "color-pyrolyze.tty.background"
             until(lambda: field in panel.controls and panel.items[field].value == "#17191e")
+            def preview():
+                entry = panel.controls[field]
+                if backend == "tk":
+                    return str(entry.cget("background")), str(entry.cget("foreground"))
+                from PySide6.QtGui import QPalette
+                entry.ensurePolished()
+                return (entry.palette().color(QPalette.Base).name(),
+                        entry.palette().color(QPalette.Text).name())
+
+            self.assertEqual(preview(), ("#17191e", b.grid.theme.foreground))
             panel.invoke(field, "#12")
             until(lambda: field + ":hint" in panel.items)
             self.assertFalse(panel.items[field + ":apply"].enabled)
             self.assertEqual(b.grid.theme.background, "#17191e")
-            panel.invoke(field, "#203040")
-            until(lambda: panel.items[field + ":apply"].enabled)
-            panel.invoke(field + ":apply")
+            self.assertEqual(preview(), ("#17191e", b.grid.theme.foreground))
+            from unittest.mock import patch
+            with patch("gryth_pyrolyze.shell.pick_color", return_value=None):
+                panel.invoke(field + ":pick")
+                pump()
+                self.assertEqual(panel.items[field].value, "#12")
+            with patch("gryth_pyrolyze.shell.pick_color", return_value="#203040"):
+                panel.invoke(field + ":pick")
             until(lambda: a.grid.theme.background == b.grid.theme.background == "#203040")
+            until(lambda: panel.items[field].value == "#203040")
+            self.assertFalse(panel.items[field + ":apply"].enabled)
+            self.assertEqual(preview(), ("#203040", b.grid.theme.foreground))
+            panel.invoke(field, "#263748")
+            until(lambda: panel.items[field + ":apply"].enabled)
+            self.assertEqual(b.grid.theme.background, "#203040")
+            panel.invoke(field + ":apply")
+            until(lambda: a.grid.theme.background == b.grid.theme.background == "#263748")
             check_edges(b.grid)
-            for scheme, expected in (("gyldan", "#090e15"), ("solar", "#fff8e5"), ("dark", "#203040")):
+            for scheme, expected in (("gyldan", "#090e15"), ("solar", "#fff8e5"), ("dark", "#263748")):
                 desk.update_appearance(theme=scheme)
                 until(lambda: a.grid.theme.background == b.grid.theme.background == expected)
                 until(lambda: panel.items[field].value == expected)
+                self.assertEqual(preview(), (expected, b.grid.theme.foreground))
             panel.invoke(field + ":reset")
             until(lambda: a.grid.theme.background == b.grid.theme.background == "#17191e")
             self.assertIs(b.port.child, old)

@@ -6,6 +6,7 @@ from dataclasses import replace
 
 from . import Terminal
 from .controller import Action, Config
+from .core import LIGHT, DARK
 from .transport import open_port
 
 TOOL = "pyrolyze.tty.terminal"
@@ -119,7 +120,11 @@ def plugin(keys):
 
     return Plugin(
         keys.plugin("pyrolyze.tty"),
-        theme_colors={BACKGROUND_KEY: ThemeColor("Terminal background", BACKGROUNDS)},
+        theme_colors={BACKGROUND_KEY: ThemeColor(
+            "Terminal background", BACKGROUNDS,
+            preview_foregrounds={"light": LIGHT.foreground, "solar": LIGHT.foreground,
+                                 "dark": DARK.foreground, "gyldan": DARK.foreground},
+        )},
         tools={TOOL: Tool("Terminal", {"qt6": terminal_tab, "tk": terminal_tab},
                           default_size=(760, 480), tab_taps=_seed)},
         commands={"pyrolyze.tty.new": Command("New Terminal", lambda app: app.open(ToolLink(TOOL)))},

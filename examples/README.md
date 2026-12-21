@@ -52,8 +52,10 @@ and Dark commands in a terminal popup change the whole desk. Font family,
 font zoom, layout zoom and resize policy are per tab. Reset Font Size or
 Reset Layout Scale returns that axis to the current Gryth setting.
 
-Open **Settings → Plugin colors → Terminal background**, enter a color such
-as `#203040` and choose **Apply**. All terminals in this desk follow that
+In **Settings → Plugin colors → Terminal background**, use **Pick…** or enter
+a color such as `#203040`. The entry previews the draft against the terminal’s
+text color. Confirming the picker updates the desk immediately. Use **Apply**
+for typed values. All terminals in this desk follow that
 theme's value, including floating tabs. **Reset** restores the plugin default.
 Graphite Light uses `#ffffff`, Graphite Dark `#17191e`, Gyldan Dark `#090e15`
 and Solarized Light `#fff8e5`. Explicit application backgrounds still take
