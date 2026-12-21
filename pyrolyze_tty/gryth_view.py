@@ -15,6 +15,13 @@ class PaneGeometry:
     padding = 0
     background_override = None
 
+    def resize_grid(self, width, height, notify):
+        # Gryth can collapse panes during layout. Keep the live grid until
+        # the pane has room to show at least one complete cell.
+        if width < self.cw or height < self.ch:
+            return False
+        return super().resize_grid(width, height, notify)
+
     def set_theme(self, theme):
         colors = resolve_theme(theme)
         if self.background_override:

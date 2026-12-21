@@ -69,6 +69,13 @@ class GrythTest(unittest.TestCase):
             first, second = desk.sessions
             a, b = shell(first), shell(second)
             until(lambda: ready(a) and ready(b))
+            # The startup animation can collapse a pane after its prompt arrives.
+            for session, bounds in ((a, (0, 56)), (b, (460, 0))):
+                before = session.terminal.size, session.terminal.cursor
+                sizes = []
+                session.grid.resize_grid(*bounds, lambda *size: sizes.append(size))
+                self.assertEqual(sizes, [])
+                self.assertEqual((session.terminal.size, session.terminal.cursor), before)
             check_edges(b.grid)
             self.assertNotEqual(a.port.child.pid, b.port.child.pid)
             for i, s in enumerate((a, b)):
