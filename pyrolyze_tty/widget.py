@@ -10,7 +10,8 @@ from ._repeat import Repeat
 from ._activation import application_active
 from .controller import ALT, CTRL, SHIFT, SUPER, Chord
 from .viewport import Viewport, paste_bytes
-from .core import BACKGROUND, DARK, MARGIN, resolve_theme, PADDING, ResizeMode, snapshot
+from .core import BACKGROUND, DARK, MARGIN, resolve_theme, ResizeMode, snapshot
+from .geometry import NativeGeometry
 
 
 def _mods(event):
@@ -46,37 +47,40 @@ def default_font():
     return font
 
 
-class Grid(QWidget, Viewport):
+class Grid(QWidget, NativeGeometry, Viewport):
     def owns_keyboard(self):
         return True  # Render-only preview.
 
     theme = DARK
-    padding = PADDING
     padding_color = QColor(BACKGROUND)
 
     def __init__(self, terminal, parent=None):
         super().__init__(parent)
         self.setWindowTitle("pyrolyze-tty")
         self.terminal = terminal
-        font = default_font()
-        self._set_metrics(font)
-        cols, rows = terminal.size
-        self.resize(cols * self.cw + 2 * self.padding, rows * self.ch + 2 * self.padding)
+        self._init_geometry(default_font().family())
+        self.resize(*self._bounds)
         self.refresh()
 
-    def _set_metrics(self, font):
-        self.setFont(font)
-        metrics = QFontMetrics(font)
-        self.cw = metrics.horizontalAdvance("M")
-        self.ch = metrics.height() + 4
-        self.baseline = metrics.ascent() + 2
-
-    def set_font_family(self, family):
-        font = self.font()
+    def _measure_font(self, family, pixels):
+        font = default_font()
         font.setFamily(family)
-        self._set_metrics(font)
-        self.apply_size()
-        self.update()
+        font.setPixelSize(pixels)
+        measured = QFontMetrics(font, self)
+        return font, measured.horizontalAdvance("M"), measured.height(), measured.ascent()
+
+    def _install_font(self, font):
+        self.setFont(font)
+
+    @property
+    def baseline(self):
+        return self.metrics.baseline
+
+    def _latest_bounds(self):
+        return self.width(), self.height()
+
+    def _cancel_resize(self):
+        """The preview has no pending timers."""
 
     def refresh(self):
         if not self._attached:
@@ -93,13 +97,6 @@ class Grid(QWidget, Viewport):
 
     def resizeEvent(self, event):
         self.apply_size()
-
-    def apply_size(self):
-        if self.resize_grid(self.width(), self.height(), self.grid_resized):
-            self.refresh()
-
-    def grid_resized(self, cols, rows):
-        """Hook for an attached transport."""
 
     def paintEvent(self, event):
         if not self._attached:
@@ -130,6 +127,12 @@ class Grid(QWidget, Viewport):
                 else:
                     painter.setPen(color)
                     painter.drawRect(x * self.cw, y * self.ch, self.cw - 1, self.ch - 1)
+            if self.resize_error:
+                painter.resetTransform()
+                painter.setClipping(False)
+                painter.fillRect(0, 0, self.width(), self.ch, QColor("#822323"))
+                painter.setPen(QColor("white"))
+                painter.drawText(3, self.baseline, self.resize_error)
 
 
 class TerminalWidget(Grid):
@@ -155,7 +158,6 @@ class TerminalWidget(Grid):
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self._resize_timer = QTimer(self)
         self._resize_timer.setSingleShot(True)
-        self._resize_timer.timeout.connect(self.apply_size)
         self.setMouseTracking(True)
         self.setAttribute(Qt.WidgetAttribute.WA_InputMethodEnabled)
         self._repeat = Repeat()
@@ -300,7 +302,7 @@ class TerminalWidget(Grid):
 
     def paste_action(self):
         owner = self._handle
-        if not owner or self._confirming:
+        if not owner or self._confirming or self.resize_error:
             return False
 
         def confirm():
@@ -331,17 +333,30 @@ class TerminalWidget(Grid):
 
     def _send(self, data):
         # CFFI expects a void callback, whereas Signal.emit returns a bool.
-        self.input_bytes.emit(data)
+        if not self.resize_error:
+            self.input_bytes.emit(data)
 
     def resizeEvent(self, event):
-        if not self._attached:
-            return
-        # Read the latest bounds on each tick, even during continuous drags.
-        if self.resize_mode is ResizeMode.PAUSE or not self._resize_timer.isActive():
-            self._resize_timer.start(self.resize_mode.delay)
+        self.request_resize(self.width(), self.height())
+
+    def _schedule_resize(self, delay, revision):
+        self._pending = lambda: self._flush_resize(revision)
+        self._resize_timer.timeout.connect(self._pending)
+        self._resize_timer.start(delay)
+
+    def _cancel_resize(self):
+        if self._pending is not None:
+            self._resize_timer.stop()
+            self._resize_timer.timeout.disconnect(self._pending)
+            self._pending = None
 
     def grid_resized(self, cols, rows):
-        self.size_changed.emit(cols, rows)
+        # A Python exception in a Qt signal handler does not propagate back.
+        # Run the fallible child call first, then notify existing observers.
+        serial = self._resize_serial
+        super().grid_resized(cols, rows)
+        if self._attached and self._resize_serial == serial:
+            self.size_changed.emit(cols, rows)
 
     def detach(self):
         """Stop pending callbacks before closing the caller-owned terminal."""
@@ -355,7 +370,8 @@ class TerminalWidget(Grid):
         if self._popup:
             self._popup.close()
         self.on_scroll = self.on_copy_available = None
-        self._resize_timer.stop()
+        self.on_resize = None
+        self._invalidate_geometry()
         self.terminal.on_reply(None)
 
     def _finish_release(self):
@@ -384,6 +400,8 @@ class TerminalWidget(Grid):
 
     def event(self, event):
         kind = event.type()
+        if kind == event.Type.DevicePixelRatioChange and self._attached and hasattr(self, "_resize_timer"):
+            self.set_font_family(self._family)
         if kind == event.Type.ContextMenu and self._context_press and event.reason() == event.Reason.Mouse:
             self._context_press = False
             return True

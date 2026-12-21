@@ -53,6 +53,70 @@ class ControllerTest(unittest.TestCase):
         self.addCleanup(pane.detach)
         return pane
 
+    def test_host_scales_and_local_resets(self):
+        a, b = self.pane, self.new_pane()
+        events = []
+        ha = a.bind_controller("A", events.append)
+        hb = b.bind_controller("B", events.append)
+        self.assertEqual(ha.execute(Command(Action.FONT_INCREASE)), Result.APPLIED)
+        self.assertEqual(hb.execute(Command(Action.SCALE_DECREASE)), Result.APPLIED)
+        # Both values lie exactly halfway between ticks. Choose the even tick.
+        config = Config(scale=1.175, font_scale=9.25)
+        for handle in (ha, hb):
+            self.assertEqual(handle.configure(config), Result.APPLIED)
+        self.assertEqual(a.scales, (1.2, 10.5))
+        self.assertEqual(b.scales, (0.95, 9.0))
+        self.assertEqual([(e.pane_id, e.value) for e in events if e.kind == "scale"], [
+            ("A", (1, 10)), ("B", (1, 10)), ("A", (1, 10.5)), ("B", (0.95, 10)),
+            ("A", (1.2, 10.5)), ("B", (0.95, 9.0))])
+        for handle, actions in ((ha, (Action.SCALE_RESET, Action.FONT_RESET)),
+                                (hb, (Action.FONT_RESET, Action.SCALE_RESET))):
+            handle.execute(Command(Action.SCALE_INCREASE))
+            handle.execute(Command(Action.FONT_INCREASE))
+            for action in actions:
+                self.assertEqual(handle.execute(Command(action)), Result.APPLIED)
+                self.assertEqual(handle.execute(Command(action)), Result.UNAVAILABLE)
+            self.assertEqual(handle.grid.scales, (1.2, 9))
+        hb.close()
+        self.assertEqual(b.scales, (1.2, 9))
+        b.request(Command(Action.FONT_RESET))
+        b.request(Command(Action.SCALE_RESET))
+        self.assertEqual(b.scales, (1, 10))
+        self.assertEqual(a.scales, (1.2, 9))
+
+    def test_scale_bounds_mappings_and_atomic_validation(self):
+        pane = self.pane
+        events = []
+        changes = []
+        pane.on_scale_changed = lambda: changes.append(pane.scales)
+        command = Command(Action.SCALE_INCREASE)
+        config = Config(scale=1.5, font_scale=5, mappings=((Chord("F3"), command),))
+        handle = pane.bind_controller("B", events.append, config)
+        self.assertFalse(pane.action_enabled(Command(Action.FONT_DECREASE)))
+        self.assertFalse(pane.action_enabled(command))
+        self.assertEqual(pane.accelerator(command), "F3")
+        for invalid in (replace(config, scale=0.699), replace(config, scale=1.501),
+                        replace(config, scale=float("nan")), replace(config, scale=True),
+                        replace(config, font_scale=float("inf")), replace(config, font_scale="10"),
+                        replace(config, font_scale=4.99), replace(config, font_scale=15.01)):
+            self.assertEqual(handle.configure(replace(invalid, theme="light", mappings=())), Result.INVALID)
+        self.assertEqual(changes, [(1.5, 5)])
+        self.assertFalse(pane.themes)
+        self.assertIs(handle.config, config)
+        self.assertEqual(handle.configure(Config(scale=0.7, font_scale=15)), Result.APPLIED)
+        self.assertEqual(pane.accelerator(command), "")
+        self.assertFalse(pane.action_enabled(Command(Action.FONT_INCREASE)))
+        self.assertFalse(pane.action_enabled(Command(Action.SCALE_DECREASE)))
+        self.assertTrue(pane.action_enabled(command))
+        self.assertEqual(handle.execute(command), Result.APPLIED)
+        handle.configure(Config(scale=0.75, font_scale=15))
+        self.assertTrue(pane.action_enabled(Command(Action.SCALE_RESET)))
+        self.assertEqual(pane.scales, (0.75, 15))
+        handle.execute(Command(Action.SCALE_RESET))
+        self.assertFalse(pane.action_enabled(Command(Action.SCALE_RESET)))
+        self.assertEqual(events[-1].value, (0.75, 15))
+        self.assertFalse(pane.sent)
+
     def test_reentrant_disposal_during_releases(self):
         from unittest.mock import patch
         pane = self.pane
@@ -123,7 +187,7 @@ class ControllerTest(unittest.TestCase):
                 replies.append(handle.execute(event.value, request=event))
 
         handle = p.bind_controller("B", receive)
-        self.assertEqual([e.kind for e in events], ["focus", "copy_available", "viewport"])
+        self.assertEqual([e.kind for e in events], ["focus", "copy_available", "viewport", "scale"])
         p.feed(b"content")
         p.request(Command(Action.SELECT_ALL))
         self.assertEqual(events[-1].kind, "copy_available")

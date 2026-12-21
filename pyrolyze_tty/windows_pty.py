@@ -21,7 +21,7 @@ class ConPTY:
         if not self.process.waitForStarted(5000):
             raise OSError(self.process.errorString())
         self.grid.input_bytes.connect(self.send)
-        self.grid.size_changed.connect(self.resize)
+        self.grid.on_resize = self.resize
         self.timer.start(16)
 
     def command(self, value):
@@ -52,7 +52,7 @@ class ConPTY:
     def close(self):
         self.timer.stop()
         self.grid.input_bytes.disconnect(self.send)
-        self.grid.size_changed.disconnect(self.resize)
+        self.grid.on_resize = None
         self.process.closeWriteChannel()
         if self.poll() is None and not self.process.waitForFinished(3000):
             self.process.kill()

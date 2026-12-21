@@ -8,7 +8,7 @@ if __name__ != "__main__":
     raise unittest.SkipTest("Run with the chosen toolkit in a separate process")
 
 import pyrolyze
-from panes_ui import COPY, FOCUS, OFFSET, mounted_panes
+from panes_ui import COPY, FOCUS, OFFSET, RESETS, SCALES, mounted_panes
 from pyrolyze_tty.controller import Action, Command, Result
 
 
@@ -69,6 +69,22 @@ class HostedPanesTest(unittest.TestCase):
                     QTest.keyClick(b.grid, Qt.Key.Key_F2)
                 until(lambda: b.handle.config.theme == "light")
                 self.assertEqual(a.handle.config.theme, "dark")
+                self.assertIs(b.handle, handle)
+                b.grid.request(Command(Action.FONT_INCREASE), source="shortcut")
+                until(lambda: b.taps[SCALES].get() == (1.0, 10.5))
+                self.assertEqual(b.taps[RESETS].get(), (True, False))
+                b.host_scale()
+                until(lambda: b.taps[SCALES].get() == (1.2, 10.5))
+                self.assertEqual(a.taps[SCALES].get(), (1.0, 10.0))
+                b.grid.request(Command(Action.SCALE_DECREASE))
+                b.reset_font()
+                until(lambda: b.taps[SCALES].get() == (1.15, 12.0))
+                a.host_scale()
+                b.host_scale()
+                until(lambda: a.grid.scales == (1.2, 12.0) and b.grid.scales == (1.15, 10.0))
+                b.reset_layout()
+                until(lambda: b.taps[SCALES].get() == (1.0, 10.0))
+                self.assertEqual(b.taps[RESETS].get(), (False, False))
                 self.assertIs(b.handle, handle)
                 self.assertEqual(copy.call_count, 2)
         self.assertIs(handle.execute(Command(Action.COPY)), Result.STALE)

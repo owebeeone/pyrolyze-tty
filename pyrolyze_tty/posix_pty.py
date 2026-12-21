@@ -19,7 +19,7 @@ class Transport:
         self.writer.activated.connect(self.flush_input)
         self.pending = bytearray()
         grid.input_bytes.connect(self.send)
-        grid.size_changed.connect(self.resize_pty)
+        grid.on_resize = self.resize_pty
 
     def resize_pty(self, cols, rows):
         termios.tcsetwinsize(self.fd, (rows, cols))
@@ -50,7 +50,7 @@ class Transport:
 
     def close(self):
         self.grid.input_bytes.disconnect(self.send)
-        self.grid.size_changed.disconnect(self.resize_pty)
+        self.grid.on_resize = None
         self.reader.setEnabled(False)
         self.writer.setEnabled(False)
 

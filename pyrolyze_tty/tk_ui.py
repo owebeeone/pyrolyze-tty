@@ -7,6 +7,7 @@ from pyrolyze.api import app_context_override, use_state, keyed, pyrolyze, use_m
 from pyrolyze_tk.generated_library import TkinterUiLibrary as Tk
 
 from .controller import Action, Command
+from .menu import EDIT_ITEMS, SCALE_ITEMS
 from .theme import bind_theme
 from .core import ResizeMode, font_choices
 from .tk_popup import Popup
@@ -19,8 +20,8 @@ def radio_item(menu, group, label, value, select):
 
 
 @pyrolyze
-def command(menu, label, invoke, enabled=None):
-    use_mount(lambda: menu.command(label, invoke, enabled))
+def command(menu, action, label):
+    use_mount(lambda: menu.command(action, label))
 
 
 @pyrolyze
@@ -31,12 +32,14 @@ def separator(menu):
 @pyrolyze
 def terminal_menu(menu, families, surface, choose_theme):
     use_mount(menu.mount)
-    command(menu, "Copy", surface.copy, enabled=lambda: surface.grid.can_copy)
-    command(menu, "Paste", surface.paste)
-    command(menu, "Select All", surface.select_all)
+    for action, label in keyed(EDIT_ITEMS, key=lambda item: item[0].name):
+        command(menu, action, label)
     separator(menu)
     for family in keyed(families, key=lambda name: name):
         radio_item(menu, "font", family, family, surface.set_font)
+    separator(menu)
+    for action, label in keyed(SCALE_ITEMS, key=lambda item: item[0].name):
+        command(menu, action, label)
     separator(menu)
     radio_item(menu, "theme", "Light", "light", lambda theme: surface.request_theme(choose_theme, theme))
     radio_item(menu, "theme", "Dark", "dark", lambda theme: surface.request_theme(choose_theme, theme))
@@ -113,16 +116,6 @@ class TerminalSurface:
     def request_theme(self, choose_theme, theme):
         self.grid.choose_theme = choose_theme
         self.grid.request(Command(Action.THEME, theme))
-
-    def select_all(self):
-        self.grid.request(Command(Action.SELECT_ALL))
-
-    def copy(self):
-        self.grid.request(Command(Action.COPY))
-
-    def paste(self):
-        self.grid.canvas.focus_set()
-        self.grid.request(Command(Action.PASTE))
 
     def set_font(self, family):
         self.grid.request(Command(Action.FAMILY, family))

@@ -11,6 +11,8 @@ from pyrolyze_tty.controller import Action, Chord, Command, Config, HostAction
 CONFIG = define_grip("tty.example.config", value_type=Config)
 FOCUS = define_grip("tty.example.focus", False)
 COPY = define_grip("tty.example.copy", False)
+RESETS = define_grip("tty.example.resets", (False, False))
+SCALES = define_grip("tty.example.scales", (1.0, 10.0))
 OFFSET = define_grip("tty.example.offset", 0)
 
 
@@ -24,7 +26,8 @@ class Pane:
         self.config = Config(theme="dark", host_action_ids=frozenset({"toggle"}),
                              mappings=((Chord("F2"), HostAction("toggle")),))
         self.taps = {}
-        for key, initial in ((CONFIG, self.config), (FOCUS, False), (COPY, False), (OFFSET, 0)):
+        for key, initial in ((CONFIG, self.config), (FOCUS, False), (COPY, False),
+                             (OFFSET, 0), (SCALES, (1.0, 10.0)), (RESETS, (False, False))):
             tap = create_atom_value_tap(key, initial=initial)
             self.context.register_tap(tap)
             self.taps[key] = tap
@@ -39,12 +42,26 @@ class Pane:
             self.taps[FOCUS].set(event.value)
         elif event.kind == "copy_available":
             self.taps[COPY].set(event.value)
+        elif event.kind == "scale":
+            self.taps[SCALES].set(tuple(event.value))
         elif event.kind == "viewport":
             self.taps[OFFSET].set(event.value.offset)
 
     def toggle(self):
-        theme = "light" if self.config.theme == "dark" else "dark"
-        self.taps[CONFIG].set(replace(self.config, theme=theme))
+        config = self.taps[CONFIG].get()
+        theme = "light" if config.theme == "dark" else "dark"
+        self.taps[CONFIG].set(replace(config, theme=theme))
+
+    def host_scale(self):
+        config = self.taps[CONFIG].get()
+        layout, font = (1.2, 12.0) if config.scale == 1.0 else (1.0, 10.0)
+        self.taps[CONFIG].set(replace(config, scale=layout, font_scale=font))
+
+    def reset_font(self):
+        self.handle.execute(Command(Action.FONT_RESET))
+
+    def reset_layout(self):
+        self.handle.execute(Command(Action.SCALE_RESET))
 
     def configure(self, config):
         self.config = config
@@ -57,8 +74,13 @@ class Pane:
     def copy(self):
         self.handle.execute(Command(Action.COPY))
 
+    def refresh_resets(self):
+        self.taps[RESETS].set((self.grid.action_enabled(Command(Action.FONT_RESET)),
+                               self.grid.action_enabled(Command(Action.SCALE_RESET))))
+
     def attach(self, grid):
         self.grid = grid
+        grid.on_scale_changed = self.refresh_resets
         self.handle = grid.bind_controller(self.name, self.receive, self.config)
 
     def attach_qt(self, container):
@@ -76,6 +98,7 @@ class Pane:
 
     def detach(self, container=None):
         if self.grid is not None:
+            self.grid.on_scale_changed = None
             self.grid.detach()
             self.grid = self.handle = None
 

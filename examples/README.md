@@ -38,3 +38,9 @@ taps with `use_grip` and apply settings after rendering. The controller
 carries facts and individual requests. No terminal text enters the taps.
 Run `python examples/test_grip_panes.py tk` or
 `python examples/test_grip_panes.py qt` for the integration test.
+
+Choose **Host Size** to switch one pane's GRIP settings between 100% with
+font scale 10 and 120% with font scale 12. Try a font shortcut in that pane
+first. The layout follows the new host setting while the font keeps its
+local override. Choose **Reset Font** to follow the latest host font again.
+The title shows both effective values. **Reset Layout** affects only spacing.

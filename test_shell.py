@@ -34,6 +34,196 @@ def enter(grid, command):
 
 
 class ShellTest(unittest.TestCase):
+    def test_reentrant_child_resize(self):
+        from pyrolyze_tty.controller import Config
+        app = QApplication.instance() or QApplication([])
+        with Terminal(cols=40, rows=12) as terminal:
+            grid = TerminalWidget(terminal)
+            attempts, notifications = [], []
+            grid.size_changed.connect(lambda *size: notifications.append(size))
+
+            def resize(cols, rows):
+                attempts.append((cols, rows))
+                if len(attempts) == 1:
+                    # Return to the original size while the outer request is
+                    # still on the stack, then fail that obsolete request.
+                    grid.configure_controller(Config())
+                    raise OSError("superseded")
+
+            grid.on_resize = resize
+            try:
+                grid.configure_controller(Config(font_scale=15))
+                self.assertEqual(len(attempts), 2)
+                self.assertEqual(attempts[-1], (40, 12))
+                self.assertEqual(notifications, [(40, 12)])
+                self.assertEqual(grid._child_size, terminal.size)
+                self.assertIsNone(grid.resize_error)
+                grid.apply_size()
+                self.assertEqual(len(attempts), 2)
+            finally:
+                grid.detach()
+                grid.close()
+
+    def test_scale_geometry_and_handoff(self):
+        from unittest.mock import patch
+        from PySide6.QtCore import QPoint
+        from pyrolyze_tty.controller import Action, Command, Config, Result
+        app = QApplication.instance() or QApplication([])
+        with Terminal(cols=42, rows=12) as terminal:
+            grid = TerminalWidget(terminal)
+            grid.show()
+            grid.activateWindow()
+            grid.setFocus()
+            sent, resized = [], []
+            grid.input_bytes.connect(sent.append)
+            grid.on_resize = lambda *counts: resized.append(counts)
+            try:
+                wait_until(grid.owns_keyboard)
+                initial = grid.metrics
+                self.assertEqual((initial.padding, initial.font_pixels, initial.spacing), (24, 17, 4))
+                shortcut = Qt.KeyboardModifier.ControlModifier
+                key = Qt.Key.Key_Equal
+                if sys.platform != "darwin":
+                    shortcut |= Qt.KeyboardModifier.ShiftModifier
+                    key = Qt.Key.Key_Plus
+                QTest.keyClick(grid, key, shortcut)
+                self.assertEqual(grid.scales.font_scale, 10.5)
+                QTest.keyClick(grid, Qt.Key.Key_0, shortcut)
+                self.assertEqual(grid.metrics, initial)
+                self.assertFalse(sent)
+                grid.feed(b"\x1b[41mA\x1b[42mB\x1b[0m")
+                handle = grid.bind_controller("A", lambda _: None)
+                for scale, font_scale, padding, pixels in ((0.7, 5, 17, 9), (1.5, 15, 36, 26), (1.05, 10.5, 25, 18)):
+                    handle.configure(Config(scale=scale, font_scale=font_scale))
+                    self.assertEqual((grid.padding, grid.font().pixelSize()), (padding, pixels))
+                    cols, rows = terminal.size
+                    self.assertEqual((cols, rows), ((grid.width() - padding * 2) // grid.cw,
+                                                    (grid.height() - padding * 2) // grid.ch))
+                    grid.clear_selection()
+                    grid.refresh_selection()
+                    capture = grid.grab().toImage()
+                    dpr = capture.devicePixelRatio()
+                    for column, glyph in enumerate("AB"):
+                        x = padding + column * grid.cw
+                        color = capture.pixelColor(round(x * dpr), round(padding * dpr)).name()
+                        self.assertEqual(color, grid.cells[column][4])
+                        center = QPoint(x + grid.cw // 2, padding + grid.ch // 2)
+                        QTest.mousePress(grid, Qt.MouseButton.LeftButton, pos=center)
+                        QTest.mouseMove(grid, center + QPoint(1, 0))
+                        QTest.mouseRelease(grid, Qt.MouseButton.LeftButton, pos=center)
+                        self.assertEqual(grid.selected_text(), glyph)
+                    for point in (QPoint(padding - 1, padding), QPoint(padding, padding - 1),
+                                  QPoint(padding + cols * grid.cw, padding),
+                                  QPoint(padding, padding + rows * grid.ch)):
+                        QTest.mouseClick(grid, Qt.MouseButton.LeftButton, pos=point)
+                        self.assertEqual(grid.selected_text(), "B")
+                resized.clear()
+                grid.resize(grid.width() + 90, grid.height() + 30)
+                stale = grid._pending
+                handle.close()
+                self.assertEqual(grid.scales, (1.05, 10.5))
+                handle = grid.bind_controller("B", lambda _: None, Config(scale=1.2, font_scale=13))
+                stale()
+                QTest.qWait(60)
+                self.assertEqual(resized, [terminal.size])
+                self.assertEqual(grid.selected_text(), "B")
+                resized.clear()
+                grid.resize(grid.width() + 80, grid.height())
+                handle.close()
+                wait_until(lambda: bool(resized))
+                self.assertEqual(resized, [terminal.size])
+                self.assertEqual(grid.scales, (1.2, 13))
+                with patch.object(grid, "_measure_font", return_value=(None, 0, 0, 0)):
+                    self.assertIs(grid.configure_controller(Config(family="missing")), Result.INVALID)
+                resized.clear()
+                grid.resize(grid.width() + 80, grid.height())
+                stale = grid._pending
+                grid.detach()
+                stale()
+                QTest.qWait(60)
+                self.assertFalse(resized)
+            finally:
+                grid.detach()
+                grid.close()
+
+    def test_scale_pixel_refresh_and_resize_failure(self):
+        from unittest.mock import patch
+        from pyrolyze_tty.controller import Config
+        app = QApplication.instance() or QApplication([])
+        with Terminal(cols=30, rows=8) as terminal:
+            grid = TerminalWidget(terminal)
+            grid.show()
+            sent, resized = [], []
+            grid.input_bytes.connect(sent.append)
+            grid.on_resize = lambda *counts: resized.append(counts)
+            try:
+                grid.feed(b"one two")
+                grid.select_at(0, 0, start=True, word=True)
+                metrics, _ = grid._prepare_metrics(grid._scale_state.bases(Config(font_scale=15)), None)
+                grid.resize(48 + 30 * metrics.cw, 48 + 8 * metrics.ch)
+                with patch.object(terminal, "resize", wraps=terminal.resize) as resize:
+                    grid.configure_controller(Config(font_scale=15))
+                    resize.assert_called_once_with(30, 8, metrics.cw, metrics.ch)
+                self.assertFalse(resized)
+                self.assertEqual(grid.selected_text(), "one")
+
+                def fail(cols, rows):
+                    self.assertEqual(terminal.size, (cols, rows))
+                    raise OSError("child unavailable")
+
+                grid.on_resize = fail
+                grid.resize(grid.width() + grid.cw, grid.height())
+                wait_until(lambda: bool(grid.resize_error))
+                self.assertEqual(grid.grab().toImage().pixelColor(0, 0).name(), "#822323")
+                grid._user_input(b"x")
+                grid.feed(b"\x1b[6n\x1b[?1000h")
+                grid.pointer_press(1, 1, 1, 0)
+                self.assertFalse(sent)
+                grid.on_resize = lambda *counts: resized.append(counts)
+                grid.apply_size()
+                self.assertEqual(resized, [(31, 8)])
+                self.assertIsNone(grid.resize_error)
+                grid._user_input(b"x")
+                self.assertEqual(sent, [b"x"])
+            finally:
+                grid.detach()
+                grid.close()
+
+    def test_scale_menu_with_shell(self):
+        with session() as (root, grid, child):
+            wait_until(lambda: grid.terminal.text().strip())
+            menu = root.widget.actions()[0].menu()
+
+            def item(label):
+                menu.aboutToShow.emit()
+                return next(a for a in menu.actions() if a.text().startswith(label))
+
+            def enabled(label):
+                return item(label).isEnabled()
+
+            def choose(label):
+                item(label).trigger()
+
+            self.assertIn("\t", item("Increase Font (10)").text())
+            self.assertFalse(enabled("Reset Font"))
+            self.assertFalse(enabled("Reset Layout"))
+            for _ in range(3):
+                choose("Increase Font")
+            choose("Increase Layout")
+            self.assertEqual(grid.scales, (1.05, 11.5))
+            self.assertTrue(enabled("Increase Layout Scale (105%)"))
+            self.assertTrue(enabled("Reset Font"))
+            cols, rows = grid.terminal.size
+            expected = str(cols * 100 + rows) if WINDOWS else f"{rows} {cols}"
+            query = b"[Console]::WindowWidth*100+[Console]::WindowHeight\r" if WINDOWS else b"stty size\r"
+            grid.input_bytes.emit(query)
+            wait_until(lambda: expected in grid.terminal.text().splitlines())
+            choose("Reset Layout")
+            self.assertEqual(grid.scales, (1.0, 11.5))
+            choose("Reset Font")
+            self.assertEqual(grid.scales, (1.0, 10.0))
+            self.assertIsNone(child.poll())
+
     def test_reentrant_release(self):
         from unittest.mock import patch
         from pyrolyze_tty.controller import Chord, Config, HostAction
@@ -371,7 +561,7 @@ class ShellTest(unittest.TestCase):
                 self.assertIs(grid.resize_mode, mode)
                 self.assertTrue(action.isChecked())
                 self.assertTrue(actions[0].isChecked())
-            actions = actions[:-7]
+            actions = actions[:next(i for i, item in enumerate(actions) if item.isSeparator())]
             if len(actions) < 2:
                 self.skipTest("No alternate monospace font")
             original = grid.font().family()

@@ -131,6 +131,47 @@ The optional [two-pane example](examples/README.md#two-grip-controlled-panes)
 uses GRIP for state and separate invocations for actions. Use the `grip`
 extra alongside `tk` or `qt`. Standalone applications do not need GRIP.
 
+## Font size and layout scale
+
+Right-click to change text size or the space around text in one pane.
+The menu shows current values, available shortcuts and which changes are
+possible. Reset Font Size keeps your chosen family. Reset Layout Scale
+only affects the inset and line spacing. Neither restarts the shell.
+
+| Control | macOS | Windows and Linux |
+| --- | --- | --- |
+| Increase font | Command+= | Ctrl+Shift+= |
+| Decrease font | Command+minus | Ctrl+Shift+minus |
+| Reset font size | Command+0 | Ctrl+Shift+0 |
+| Layout scale | Menu or custom mapping | Menu or custom mapping |
+
+On the Windows desktop tested, Ctrl+Shift+0 did not reach either toolkit.
+Use Reset Font Size in the popup or assign another chord. For example, to
+bind reset to Ctrl+Shift+F8 and layout increase to F3 in a standalone view,
+
+```python
+from pyrolyze_tty.controller import Action, Chord, Command, Config, CTRL, SHIFT
+
+widget.configure_controller(Config(mappings=(
+    (Chord("F8", CTRL | SHIFT), Command(Action.FONT_RESET)),
+    (Chord("F3"), Command(Action.SCALE_INCREASE)),
+)))
+```
+
+For hosted panes send a complete snapshot with `handle.configure(config)`.
+`Config(scale=1.0, font_scale=10.0)` matches the standalone defaults.
+Layout ranges from 0.70 through 1.50 in steps of 0.05. Font scale ranges
+from 5 through 15 in steps of 0.5. A valid intermediate value rounds to
+the nearest step with ties to even. Invalid settings reject the snapshot.
+These are Gryth units. At defaults the inset is 24 logical pixels, line
+spacing is 4 and the font is 17 pixels high before toolkit measurement.
+
+An adjustment overrides only that axis. Reset follows its latest host
+setting. Read `widget.scales` or observe the controller's `scale` event.
+Closing the binding retains the current appearance and restores standalone
+reset targets. See the [GRIP panes](examples/README.md#two-grip-controlled-panes)
+for independently changing host settings and pane overrides.
+
 ## PyRolyze themes
 
 Right-click and choose Light or Dark to switch just that terminal. The shell,
@@ -193,8 +234,14 @@ with Terminal(cols=80, rows=18) as terminal:
 
 Call `feed(bytes)` on the GUI thread. Connect `input_bytes` to the
 transport writer for keystrokes and Ghostty replies. Initialize the peer
-with the same dimensions, then use `size_changed(columns, rows)` for
-updates. POSIX `tcsetwinsize` takes rows first. Keep the terminal alive
+with the same dimensions. On both backends set `widget.on_resize` to a
+function accepting columns and rows. It can raise or return False to
+report failure. The widget displays `resize_error` and suspends shell input
+until a successful resize. Qt's `size_changed` signal remains available
+as a notification. Avoid wiring the same transport to both paths. The
+Windows helper queues resizes without a completion acknowledgement. The
+widget can detect synchronous callback errors. A later ConPTY failure
+ends the helper session. POSIX `tcsetwinsize` takes rows first. Keep the terminal alive
 while the widget is in use. Call `detach()` before releasing the terminal.
 See `pyrolyze_tty/qt_app.py` for the PyRolyze host and the platform-specific
 transport modules for the nonblocking PTY and Windows helper examples.
@@ -206,7 +253,7 @@ uv build
 # Tk extra, with a display
 python -m unittest -v test_tk
 # Qt extra
-QT_QPA_PLATFORM=offscreen python -m unittest -v test_probe test_shell test_viewport
+QT_QPA_PLATFORM=offscreen python -m unittest -v test_probe test_shell test_viewport test_controller test_transport_input
 python demo.py | QT_QPA_PLATFORM=offscreen pyrolyze-tty-render --png capture.png
 ```
 

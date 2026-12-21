@@ -9,6 +9,7 @@ from PySide6.QtGui import QActionGroup, QFontDatabase
 from PySide6.QtWidgets import QVBoxLayout
 
 from .controller import Action, Command
+from .menu import EDIT_ITEMS, SCALE_ITEMS, presentation
 from .theme import bind_theme
 from .core import ResizeMode, font_choices
 from .widget import TerminalWidget, default_font
@@ -21,13 +22,18 @@ def terminal_menu(surface, choose_theme):
     with Qt.CQAction("Terminal", objectName="terminalAction"):
         with Qt.CQMenu("Terminal", on_mount=surface.mount_menu, on_aboutToShow=surface.prepare_menu):
             with mount(Qt.mounts.action):
-                Qt.CQAction("Copy", enabled=False, on_mount=surface.mount_copy, on_triggered=surface.copy)
-                Qt.CQAction("Paste", on_triggered=surface.paste)
-                Qt.CQAction("Select All", on_triggered=surface.select_all)
+                for action, label in keyed(EDIT_ITEMS, key=lambda item: item[0].name):
+                    Qt.CQAction(label, enabled=action != Action.COPY,
+                                 on_mount=partial(surface.mount_command, action),
+                                 on_triggered=partial(surface.invoke, action))
                 Qt.CQAction("", separator=True)
                 for family in keyed(families, key=lambda name: name):
                     Qt.CQAction(family, checkable=True, checked=family == families[0],
                                  on_triggered=partial(surface.set_font, family))
+                Qt.CQAction("", separator=True)
+                for action, label in keyed(SCALE_ITEMS, key=lambda item: item[0].name):
+                    Qt.CQAction(label, on_mount=partial(surface.mount_command, action),
+                                 on_triggered=partial(surface.invoke, action))
                 Qt.CQAction("", separator=True)
                 Qt.CQAction("Light", checkable=True, checked=theme == "light",
                              on_triggered=partial(surface.request_theme, choose_theme, "light"))
@@ -64,6 +70,7 @@ class TerminalSurface:
     def __init__(self, terminal, theme="dark"):
         self.theme = theme
         self.terminal = terminal
+        self.commands = {}
 
     def attach(self, container):
         # Only PyRolyze children belong in the reconciled horizontal layout.
@@ -101,11 +108,21 @@ class TerminalSurface:
             else:
                 group.addAction(action)
 
-    def mount_copy(self, action):
-        self.copy_action = action
+    def mount_command(self, action, item):
+        self.commands[action] = item
+
+    def invoke(self, action):
+        if action == Action.PASTE:
+            self.grid.setFocus()
+        self.grid.request(Command(action))
 
     def prepare_menu(self):
-        self.copy_action.setEnabled(self.grid.can_copy)
+        for action, label in EDIT_ITEMS + SCALE_ITEMS:
+            item = self.commands[action]
+            text, enabled, accelerator = presentation(self.grid, action, label)
+            # The controller owns keyboard dispatch. Only display the shortcut.
+            item.setText(f"{text}\t{accelerator}" if accelerator else text)
+            item.setEnabled(enabled)
 
     def popup(self, pos):
         self.grid.request_context(pos, self.menu)
@@ -118,16 +135,6 @@ class TerminalSurface:
     def request_theme(self, choose_theme, theme):
         self.grid.choose_theme = choose_theme
         self.grid.request(Command(Action.THEME, theme))
-
-    def select_all(self):
-        self.grid.request(Command(Action.SELECT_ALL))
-
-    def copy(self):
-        self.grid.request(Command(Action.COPY))
-
-    def paste(self):
-        self.grid.setFocus()
-        self.grid.request(Command(Action.PASTE))
 
     def set_font(self, family):
         self.grid.request(Command(Action.FAMILY, family))

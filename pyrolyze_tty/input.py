@@ -23,7 +23,7 @@ class Input(Controlled):
         self._replace_handle(None, None, Config())
         encoders, self._encoders = self._encoders, None
         encoders.close()
-        self.choose_theme = None
+        self.choose_theme = self.on_scale_changed = None
 
     def retire_input(self):
         self._epoch += 1
@@ -42,10 +42,10 @@ class Input(Controlled):
                     self._send(data)
 
     def _user_input(self, data):
-        if data and self._attached:
+        if data and self._attached and not self.resize_error:
             handle, epoch = self._handle, self._epoch
             self.follow_input()
-            if self._attached and self._handle is handle and self._epoch == epoch:
+            if self._attached and self._handle is handle and self._epoch == epoch and not self.resize_error:
                 self._send(data)
                 return True
         return False
@@ -72,6 +72,8 @@ class Input(Controlled):
         if isinstance(target, (Command, HostAction)):
             self._held[physical] = target
             self.request(target, source="shortcut")
+            return
+        if self.resize_error:
             return
         if isinstance(target, TrustedBytes):
             self._held[physical] = target
@@ -120,6 +122,8 @@ class Input(Controlled):
         if not self._inside(x, y):
             return False
         mode = None if mods & SHIFT else self._encoders.mouse_mode()
+        if mode and self.resize_error:
+            return True
         self._physical_button = button if physical is None else physical
         self._pointer = (mode, button, x, y, mods)
         if mode:
@@ -148,8 +152,8 @@ class Input(Controlled):
             self._report("motion", None, x, y, mods)
 
     def pointer_scroll(self, x, y, delta, mods, rows):
-        if self._attached and delta:
-            if self._inside(x, y) and not mods & SHIFT and self._encoders.mouse_mode():
+        if self._attached and delta and self._inside(x, y):
+            if not mods & SHIFT and self._encoders.mouse_mode():
                 self._report("press", 4 if delta > 0 else 5, x, y, mods)
             else:
                 self.scroll_by(-rows if delta > 0 else rows)

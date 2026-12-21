@@ -6,7 +6,8 @@ from ._repeat import Repeat
 from ._activation import application_active, aqua_key_repeat
 from .controller import ALT, CTRL, SHIFT, SUPER, Chord
 from .viewport import Viewport, paste_bytes
-from .core import BACKGROUND, DARK, MARGIN, resolve_theme, PADDING, ResizeMode, snapshot
+from .core import BACKGROUND, DARK, MARGIN, resolve_theme, ResizeMode, snapshot
+from .geometry import NativeGeometry
 
 
 _KEY_NAMES = {"exclam": "!", "at": "@", "numbersign": "#", "dollar": "$", "percent": "%",
@@ -22,9 +23,8 @@ _KEY_NAMES = {"exclam": "!", "at": "@", "numbersign": "#", "dollar": "$", "perce
               "apostrophe": "'", "grave": "`"}
 
 
-class TkTerminalWidget(tk.Frame, Viewport):
+class TkTerminalWidget(tk.Frame, NativeGeometry, Viewport):
     theme = DARK
-    padding = PADDING
     resize_mode = ResizeMode.PAUSE
 
     def __init__(self, master, terminal, *, on_input=None, on_resize=None):
@@ -38,12 +38,8 @@ class TkTerminalWidget(tk.Frame, Viewport):
         self._dragging = False
         self.cursor = None
         fixed = font.nametofont("TkFixedFont", root=self)
-        self.normal = font.Font(root=self, family=fixed.actual("family"), size=-17)
-        self.bold = font.Font(root=self, family=fixed.actual("family"), size=-17, weight="bold")
-        self.cw = self.normal.measure("M")
-        self.ch = self.normal.metrics("linespace") + 4
-        cols, rows = terminal.size
-        self.configure(width=2 * PADDING + cols * self.cw, height=2 * PADDING + rows * self.ch)
+        self._init_geometry(fixed.actual("family"))
+        self.configure(width=self._bounds[0], height=self._bounds[1])
         # The inner canvas clips glyph overhang at the last column.
         self.canvas = tk.Canvas(self, background=BACKGROUND, takefocus=True,
                                 borderwidth=0, highlightthickness=0)
@@ -92,13 +88,13 @@ class TkTerminalWidget(tk.Frame, Viewport):
         terminal.on_reply(self._send)
         self.refresh()
 
-    def set_font_family(self, family):
-        self.normal.configure(family=family)
-        self.bold.configure(family=family)
-        self.cw = self.normal.measure("M")
-        self.ch = self.normal.metrics("linespace") + 4
-        self._cancel_resize()
-        self._apply_size(self.winfo_width(), self.winfo_height(), force=True)
+    def _measure_font(self, family, pixels):
+        normal = font.Font(root=self, family=family, size=-pixels)
+        bold = font.Font(root=self, family=family, size=-pixels, weight="bold")
+        return (normal, bold), normal.measure("M"), normal.metrics("linespace"), normal.metrics("ascent")
+
+    def _install_font(self, fonts):
+        self.normal, self.bold = fonts
 
     def set_theme(self, theme):
         self.theme = resolve_theme(theme)
@@ -177,7 +173,7 @@ class TkTerminalWidget(tk.Frame, Viewport):
         # Leave bare widgets' host bindings and bindtags in control.
 
     def _press(self, event, word=False):
-        if not self._accepts_input() or (self._aqua and event.state & 4):
+        if not self._accepts_input() or not self._inside(event.x, event.y) or (self._aqua and event.state & 4):
             return
         if hasattr(self, "popup"):
             self.popup.cancel()
@@ -208,7 +204,7 @@ class TkTerminalWidget(tk.Frame, Viewport):
 
     def paste_action(self):
         owner = self._handle
-        if not owner or self._confirming:
+        if not owner or self._confirming or self.resize_error:
             return False
         epoch = self._epoch
         focused = self.focus_get() is self.canvas
@@ -238,7 +234,7 @@ class TkTerminalWidget(tk.Frame, Viewport):
         return False
 
     def _send(self, data):
-        if data and self.on_input:
+        if data and self.on_input and not self.resize_error:
             self.on_input(data)
 
     def _physical(self, event):
@@ -295,20 +291,13 @@ class TkTerminalWidget(tk.Frame, Viewport):
             self.key_input(physical, Chord(name, mods), text, repeat=repeat)
         return "break"
 
-    def request_resize(self, width, height):
-        """Schedule the latest host allocation, in pixels, including padding."""
-        if self._attached:
-            self._bounds = (width, height)
-            if self.resize_mode is ResizeMode.PAUSE:
-                self._cancel_resize()
-            if self._pending is None:
-                delay = self.resize_mode.delay
-                self._pending = self.after(delay, self._flush_resize)
-                # Aqua suspends Tk timers while the user holds the window corner.
-                # Whichever loop fires first cancels the other timer.
-                if self._tracking:
-                    self._tracking_timer = self._tracking.schedule(
-                        delay, self.tk.interpaddr(), self._live_command)
+    def _schedule_resize(self, delay, revision):
+        self._pending = self.after(delay, self._flush_resize, revision)
+        if self._tracking:
+            # Aqua suspends Tk timers while the user holds the window corner.
+            # Both callbacks carry the scheduled revision, never a binding.
+            command = self._live_command + b" " + str(revision).encode("ascii")
+            self._tracking_timer = self._tracking.schedule(delay, self.tk.interpaddr(), command)
 
     def _cancel_resize(self):
         if self._pending is not None:
@@ -318,28 +307,17 @@ class TkTerminalWidget(tk.Frame, Viewport):
             self._tracking.cancel(self._tracking_timer)
             self._tracking_timer = None
 
-    def _live_resize(self):
-        self._flush_resize()
-        self.update_idletasks()
-
-    def _flush_resize(self):
-        self._cancel_resize()
-        self._apply_size(*self._bounds)
-
-    def _apply_size(self, width, height, force=False):
-        if self.resize_grid(width, height, self._notify_size) or force:
-            self.refresh()
-
-    def _notify_size(self, cols, rows):
-        if self.on_resize:
-            self.on_resize(cols, rows)
+    def _live_resize(self, revision=None):
+        self._flush_resize(self._revision if revision is None else int(revision))
+        if self._attached:
+            self.update_idletasks()
 
     def refresh(self):
         if not self._attached:
             return
         cols, rows = self.terminal.size
         canvas = self.canvas
-        canvas.place(x=PADDING, y=PADDING, width=cols * self.cw, height=rows * self.ch)
+        canvas.place(x=self.padding, y=self.padding, width=cols * self.cw, height=rows * self.ch)
         cells, cursor = snapshot(self.terminal, self.theme)
         canvas.delete("all")
         for x, y, _, _, bg, _ in cells:
@@ -348,7 +326,7 @@ class TkTerminalWidget(tk.Frame, Viewport):
                                         (y + 1) * self.ch, fill=bg, outline="", tags="background")
         for x, y, text, fg, _, bold in cells:
             if text and text != " ":
-                canvas.create_text(x * self.cw, y * self.ch + 2, anchor="nw", text=text,
+                canvas.create_text(x * self.cw, y * self.ch + self.metrics.spacing // 2, anchor="nw", text=text,
                                    font=self.bold if bold else self.normal, fill=fg, tags="glyph")
         self.cursor = cursor
         self._draw_cursor()
@@ -379,6 +357,10 @@ class TkTerminalWidget(tk.Frame, Viewport):
                                     outline="", tags="selection")
         canvas.tag_raise("glyph")
         canvas.tag_raise("cursor")
+        canvas.delete("failure")
+        if self.resize_error:
+            canvas.create_rectangle(0, 0, self.winfo_width(), self.ch, fill="#822323", outline="", tags="failure")
+            canvas.create_text(2, 0, anchor="nw", text=self.resize_error, fill="white", tags="failure")
 
     def detach(self):
         if self._attached:
@@ -390,6 +372,6 @@ class TkTerminalWidget(tk.Frame, Viewport):
                 self._root().deletecommand(command)
             if hasattr(self, "popup"):
                 self.popup.cancel()
-            self._cancel_resize()
+            self._invalidate_geometry()
             self.terminal.on_reply(None)
             self.on_input = self.on_resize = self.on_scroll = self.on_copy_available = None

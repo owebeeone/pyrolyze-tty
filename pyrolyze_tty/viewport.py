@@ -86,6 +86,9 @@ def _view_change(operation):
 class Viewport(Input):
     """Mixin for a widget with a terminal, cell metrics and refresh()."""
 
+    padding = PADDING
+    _resize_serial = 0
+    _notifying_size = None
     _attached = True  # Also used by the render-only view.
     _selection_anchor = None
     extent = None
@@ -145,13 +148,38 @@ class Viewport(Input):
 
     @_view_change
     def resize_grid(self, width, height, notify):
-        cols = max(1, (width - 2 * PADDING) // self.cw)
-        rows = max(1, (height - 2 * PADDING) // self.ch)
-        if (cols, rows) == self.terminal.size:
-            return False
-        self._mutate(self.terminal.resize, cols, rows, self.cw, self.ch)
-        notify(cols, rows)
-        return True
+        cols = max(1, (width - 2 * self.padding) // self.cw)
+        rows = max(1, (height - 2 * self.padding) // self.ch)
+        counts = cols, rows
+        pixels = self.cw, self.ch
+        current = self.terminal.size
+        changed = counts != current or pixels != getattr(self, "_pixel_size", None)
+        if changed:
+            self._mutate(self.terminal.resize, cols, rows, *pixels)
+            self._pixel_size = pixels
+        # A synchronous child callback may itself trigger another scale
+        # change. Compare with the in-flight target, even for a return to the
+        # last successful counts, and let only the newest attempt commit.
+        target = self._notifying_size or getattr(self, "_child_size", current)
+        if counts != target or (self.resize_error and not self._notifying_size):
+            self._resize_serial += 1
+            serial = self._resize_serial
+            self._notifying_size = counts
+            try:
+                notify(cols, rows)
+            except Exception:
+                if self._attached and serial == self._resize_serial:
+                    self.resize_error = "Terminal resize failed. Input suspended."
+                    self.retire_input()
+            else:
+                if self._attached and serial == self._resize_serial:
+                    self._child_size = counts
+                    self.resize_error = None
+            finally:
+                if serial == self._resize_serial:
+                    self._notifying_size = None
+            return True
+        return changed
 
     @_view_change
     def feed(self, data: bytes):

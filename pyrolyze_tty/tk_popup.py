@@ -6,6 +6,9 @@ from pyrolyze.api import UIElement
 from pyrolyze_tk.engine import TkinterWidgetEngine
 from pyrolyze_tk.generated_library import TkinterUiLibrary as Tk
 
+from .controller import Action, Command
+from .menu import presentation
+
 
 class Popup:
     def __init__(self, window, **defaults):
@@ -19,7 +22,7 @@ class Popup:
         node = self.engine.mount(UIElement("Menu", {"master": self.window, "tearoff": False}))
         self.widget = node.widget
         self.widget.bind("<Unmap>", self._closed)
-        self.conditions = {}
+        self.commands = {}
         self.widget.configure(postcommand=self.prepare)
         return lambda: self.engine.unmount(node)
 
@@ -27,14 +30,21 @@ class Popup:
         self.widget.add_radiobutton(label=label, value=value, variable=self.groups[group],
                                     command=lambda: select(value))
 
-    def command(self, label, invoke, enabled):
-        self.widget.add_command(label=label, command=invoke, state="disabled" if enabled else "normal")
-        if enabled:
-            self.conditions[self.widget.index("end")] = enabled
+    def command(self, action, label):
+        def invoke():
+            if action == Action.PASTE:
+                self.grid.canvas.focus_set()
+            self.grid.request(Command(action))
+
+        self.widget.add_command(label=label, command=invoke,
+                                state="disabled" if action == Action.COPY else "normal")
+        self.commands[self.widget.index("end")] = action, label
 
     def prepare(self):
-        for index, enabled in self.conditions.items():
-            self.widget.entryconfigure(index, state="normal" if enabled() else "disabled")
+        for index, (action, label) in self.commands.items():
+            text, enabled, accelerator = presentation(self.grid, action, label)
+            self.widget.entryconfigure(index, label=text, accelerator=accelerator,
+                                       state="normal" if enabled else "disabled")
 
     def separator(self):
         self.widget.add_separator()

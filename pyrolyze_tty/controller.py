@@ -8,6 +8,7 @@ from itertools import count
 from types import MappingProxyType
 
 from .core import ResizeMode
+from .geometry import ScaleState, valid_scales
 from .encoding import ALT, CTRL, KEYS, SHIFT, SUPER
 
 _generations = count(1)
@@ -24,6 +25,19 @@ class Action(Enum):
     THEME = auto()
     FAMILY = auto()
     RESIZE_MODE = auto()
+    FONT_INCREASE = auto()
+    FONT_DECREASE = auto()
+    FONT_RESET = auto()
+    SCALE_INCREASE = auto()
+    SCALE_DECREASE = auto()
+    SCALE_RESET = auto()
+
+
+_SCALE_ACTIONS = {
+    Action.FONT_INCREASE: ("font", 1), Action.FONT_DECREASE: ("font", -1),
+    Action.FONT_RESET: ("font", 0), Action.SCALE_INCREASE: ("layout", 1),
+    Action.SCALE_DECREASE: ("layout", -1), Action.SCALE_RESET: ("layout", 0),
+}
 
 
 class Result(Enum):
@@ -72,6 +86,8 @@ class Config:
     resize_mode: ResizeMode | None = None
     mappings: tuple[tuple[Chord, Command | HostAction | Chord | TrustedBytes | PassThrough], ...] = ()
     host_action_ids: frozenset[str] = frozenset()
+    scale: float = 1.0
+    font_scale: float = 10.0
 
 
 @dataclass(frozen=True)
@@ -113,7 +129,7 @@ def _host(value, ids):
 
 
 def _validate(config):
-    if not isinstance(config, Config):
+    if not isinstance(config, Config) or not valid_scales(config.scale, config.font_scale):
         return False
     ids = config.host_action_ids
     if (type(ids) is not frozenset or not all(map(_identifier, ids))
@@ -141,6 +157,9 @@ def _validate(config):
 def defaults():
     shortcut = SUPER if sys.platform == "darwin" else CTRL | SHIFT
     return {
+        Chord("=", shortcut): Command(Action.FONT_INCREASE),
+        Chord("-", shortcut): Command(Action.FONT_DECREASE),
+        Chord("0", shortcut): Command(Action.FONT_RESET),
         Chord("A", shortcut): Command(Action.SELECT_ALL),
         Chord("C", shortcut): Command(Action.COPY),
         Chord("V", shortcut): Command(Action.PASTE),
@@ -203,19 +222,29 @@ class Handle:
             return Result.INVALID
         if config == self.config:
             return Result.APPLIED
+        state = self.grid._scale_state.bases(config)
+        family = config.family if config.family != self.config.family else None
+        try:
+            prepared = self.grid._prepare_change(state, family)
+        except Exception:
+            return Result.INVALID
+        return self._apply_config(config, state, family, prepared)
+
+    def _apply_config(self, config, state, family, prepared, *, handoff=False):
         self._reply = None
         self._queue = deque(item for item in self._queue if item[0].kind != "request")
         old = self.config
         self.config = config
         self.keymap = MappingProxyType(defaults() | dict(config.mappings))
-        for field, action in (("theme", Action.THEME), ("family", Action.FAMILY),
-                              ("resize_mode", Action.RESIZE_MODE)):
-            value = getattr(config, field)
-            if value is not None and value != getattr(old, field):
-                if self.grid is None or self.config is not config:
-                    return Result.STALE
-                self.execute(Command(action, value))
-        return Result.APPLIED
+        if config.resize_mode is not None and config.resize_mode != old.resize_mode:
+            self.grid.resize_mode = config.resize_mode
+        self.grid._commit_change(state, family, prepared, handoff=handoff,
+                                 mappings_changed=old.mappings != config.mappings)
+        if self.grid is None or self.config is not config:
+            return Result.STALE
+        if config.theme is not None and config.theme != old.theme:
+            return self.execute(Command(Action.THEME, config.theme))
+        return Result.UNAVAILABLE if self.grid.resize_error else Result.APPLIED
 
     def request(self, target, source):
         if self.grid is None:
@@ -249,7 +278,15 @@ class Handle:
 
     def _execute(self, command):
         grid, action, arg = self.grid, command.action, command.argument
-        if action == Action.COPY:
+        if action in _SCALE_ACTIONS:
+            state = grid._scale_state.step(*_SCALE_ACTIONS[action])
+            if state is None:
+                return Result.UNAVAILABLE
+            prepared = grid._prepare_change(state, None)
+            grid._commit_change(state, None, prepared)
+            if grid.resize_error:
+                return Result.UNAVAILABLE
+        elif action == Action.COPY:
             if not grid.can_copy:
                 return Result.UNAVAILABLE
             grid.copy()
@@ -295,6 +332,50 @@ class Controlled:
     choose_theme = None
     _handle = None
     _view_changing = False
+    _scale_state = ScaleState()
+    on_scale_changed = None
+    resize_error = None
+
+    @property
+    def scales(self):
+        return self._scale_state.values
+
+    def action_enabled(self, command):
+        if not self._handle or not _command(command):
+            return False
+        action = command.action
+        if action in _SCALE_ACTIONS:
+            return self._scale_state.step(*_SCALE_ACTIONS[action]) is not None
+        if action == Action.COPY:
+            return self.can_copy
+        return action != Action.PASTE or not self.resize_error
+
+    def accelerator(self, command):
+        if not self._handle:
+            return ""
+        names = ((SUPER, "Cmd" if sys.platform == "darwin" else "Super"),
+                 (CTRL, "Ctrl"), (ALT, "Alt"), (SHIFT, "Shift"))
+        for chord, target in self._handle.keymap.items():
+            if target == command:
+                return "+".join([name for bit, name in names if chord.mods & bit] + [chord.key])
+        return ""
+
+    def _prepare_change(self, state, family):
+        if (family or state.ticks != self._scale_state.ticks) and hasattr(self, "_prepare_metrics"):
+            return self._prepare_metrics(state, family)
+
+    def _commit_change(self, state, family, prepared, *, handoff=False, mappings_changed=False):
+        changed = self._scale_state != state
+        self._scale_state = state
+        owner = self._handle
+        if prepared:
+            self._apply_metrics(prepared, family)
+        elif handoff and hasattr(self, "_schedule_geometry"):
+            self._schedule_geometry()
+        if self._handle is owner and (changed or mappings_changed or handoff):
+            if self.on_scale_changed:
+                self.on_scale_changed()
+            self.publish()
 
     def bind_controller(self, pane_id, on_event, config=Config()):
         if not _identifier(pane_id) or not callable(on_event) or not _validate(config):
@@ -304,6 +385,12 @@ class Controlled:
         return self._replace_handle(pane_id, on_event, config)
 
     def _replace_handle(self, pane_id, callback, config):
+        handoff = self._handle is not None
+        state = ScaleState().bases(config) if callback is not None else self._scale_state.standalone()
+        try:
+            prepared = self._prepare_change(state, config.family) if self._attached else None
+        except Exception as exc:
+            raise ValueError("Cannot measure terminal font") from exc
         if self._handle:
             self._handle._invalidate()
             self._handle = None
@@ -313,7 +400,7 @@ class Controlled:
         if not self._attached:
             return
         handle = self._handle = Handle(self, pane_id, callback)
-        handle.configure(config)
+        handle._apply_config(config, state, config.family, prepared, handoff=handoff)
         handle.publish()
         return handle
 
@@ -331,7 +418,7 @@ class Controlled:
 
     def controller_facts(self):
         return (("focus", self.owns_keyboard()), ("copy_available", self.can_copy),
-                ("viewport", self.scroll_state))
+                ("viewport", self.scroll_state), ("scale", self.scales))
 
     def publish(self):
         if self._handle and not self._view_changing:

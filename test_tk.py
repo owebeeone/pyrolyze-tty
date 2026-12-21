@@ -43,6 +43,117 @@ def wait(window, grid, condition):
 
 
 class TkTest(unittest.TestCase):
+    @unittest.skipIf(UNMAPPED, "requires a mapped canvas")
+    def test_scale_geometry_and_handoff(self):
+        from unittest.mock import patch
+        from pyrolyze_tty.controller import Config, Result
+        with Terminal(cols=42, rows=12) as terminal, view(terminal) as (window, grid):
+            canvas = grid.canvas
+            wait(window, grid, canvas.winfo_ismapped)
+            canvas.focus_force()
+            window.update()
+            initial = grid.metrics
+            self.assertEqual((initial.padding, initial.font_pixels, initial.spacing), (24, 17, 4))
+            sent, resized = [], []
+            grid.on_input = sent.append
+            grid.on_resize = lambda *counts: resized.append(counts)
+            for key, expected in (("equal" if grid._aqua else "plus", 10.5), ("0" if grid._aqua else "parenright", 10)):
+                modifier = "Command" if grid._aqua else "Control-Shift"
+                canvas.event_generate(f"<{modifier}-KeyPress-{key}>")
+                canvas.event_generate(f"<{modifier}-KeyRelease-{key}>")
+                self.assertEqual(grid.scales.font_scale, expected)
+            self.assertEqual(grid.metrics, initial)
+            self.assertFalse(sent)
+            grid.feed(b"AB")
+            handle = grid.bind_controller("A", lambda _: None)
+            for scale, font_scale, padding, pixels in ((0.7, 5, 17, 9), (1.5, 15, 36, 26), (1.05, 10.5, 25, 18)):
+                handle.configure(Config(scale=scale, font_scale=font_scale))
+                window.update()
+                self.assertEqual(grid.normal.cget("size"), -pixels)
+                self.assertEqual(grid.bold.cget("size"), -pixels)
+                self.assertEqual((canvas.winfo_x(), canvas.winfo_y()), (padding, padding))
+                cols, rows = terminal.size
+                self.assertEqual((cols, rows), ((grid.winfo_width() - padding * 2) // grid.cw,
+                                                (grid.winfo_height() - padding * 2) // grid.ch))
+                self.assertEqual((canvas.winfo_width(), canvas.winfo_height()), (cols * grid.cw, rows * grid.ch))
+                for col, item in enumerate(canvas.find_withtag("glyph")):
+                    x, y = canvas.coords(item)
+                    self.assertEqual((x, y), (col * grid.cw, grid.metrics.spacing // 2))
+                    center = int(x) + grid.cw // 2
+                    for event in ("<ButtonPress-1>", "<B1-Motion>", "<ButtonRelease-1>"):
+                        canvas.event_generate(event, x=center, y=grid.ch // 2, time=(col + 1) * 2000)
+                    self.assertEqual(grid.selected_text(), canvas.itemcget(item, "text"))
+                for x, y in ((padding - 1, padding), (padding, padding - 1),
+                             (padding + cols * grid.cw, padding), (padding, padding + rows * grid.ch)):
+                    grid.event_generate("<ButtonPress-1>", x=x, y=y)
+                    self.assertEqual(grid.selected_text(), "B")
+            resized.clear()
+            grid.request_resize(650, 360)
+            stale = grid._revision
+            handle.close()
+            self.assertEqual(grid.scales, (1.05, 10.5))
+            handle = grid.bind_controller("B", lambda _: None, Config(scale=1.2, font_scale=13))
+            grid._live_resize(stale)
+            self.assertEqual(resized, [terminal.size])
+            self.assertEqual(grid.selected_text(), "B")
+            resized.clear()
+            grid.request_resize(720, 390)
+            stale = grid._revision
+            handle.close()
+            grid._live_resize(stale)
+            self.assertFalse(resized)
+            wait(window, grid, lambda: bool(resized))
+            self.assertEqual(resized, [terminal.size])
+            self.assertEqual(grid.scales, (1.2, 13))
+            with patch.object(grid, "_measure_font", return_value=(None, 0, 0, 0)):
+                self.assertIs(grid.configure_controller(Config(family="missing")), Result.INVALID)
+            resized.clear()
+            grid.request_resize(600, 380)
+            stale = grid._revision
+            grid.detach()
+            grid._live_resize(stale)
+            self.assertFalse(resized)
+
+    def test_scale_pixel_refresh_and_resize_failure(self):
+        from unittest.mock import patch
+        from pyrolyze_tty.controller import Config
+        with Terminal(cols=42, rows=10) as terminal, view(terminal) as (window, grid):
+            window.update()
+            sent, resized = [], []
+            grid.on_input = sent.append
+            grid.on_resize = lambda *counts: resized.append(counts)
+            grid.feed(b"one two")
+            grid.select_at(0, 0, start=True, word=True)
+            cols, rows = terminal.size
+            metrics, _ = grid._prepare_metrics(grid._scale_state.bases(Config(font_scale=15)), None)
+            grid.request_resize(48 + cols * metrics.cw, 48 + rows * metrics.ch)
+            with patch.object(terminal, "resize", wraps=terminal.resize) as resize:
+                grid.configure_controller(Config(font_scale=15))
+                resize.assert_called_once_with(cols, rows, metrics.cw, metrics.ch)
+            self.assertFalse(resized)
+            self.assertEqual(grid.selected_text(), "one")
+
+            def fail(c, r):
+                self.assertEqual(terminal.size, (c, r))
+                raise OSError("child unavailable")
+
+            grid.on_resize = fail
+            grid.request_resize(48 + (cols + 1) * metrics.cw, 48 + rows * metrics.ch)
+            grid.apply_size()
+            self.assertTrue(grid.resize_error)
+            self.assertTrue(grid.canvas.find_withtag("failure"))
+            grid._user_input(b"x")
+            grid.feed(b"\x1b[6n\x1b[?1000h")
+            grid.pointer_press(1, 1, 1, 0)
+            self.assertFalse(sent)
+            grid.on_resize = lambda *counts: resized.append(counts)
+            grid.apply_size()
+            self.assertEqual(resized, [(cols + 1, rows)])
+            self.assertIsNone(grid.resize_error)
+            self.assertFalse(grid.canvas.find_withtag("failure"))
+            grid._user_input(b"x")
+            self.assertEqual(sent, [b"x"])
+
     @unittest.skipUnless(sys.platform == "darwin", "Aqua tracking loop")
     def test_tracking_resize(self):
         with Terminal(cols=80, rows=20) as terminal, view(terminal) as (window, grid):
@@ -209,7 +320,7 @@ class TkTest(unittest.TestCase):
             for index, mode in enumerate(ResizeMode, end - 2):
                 menu.invoke(index)
                 self.assertIs(grid.resize_mode, mode)
-            if end != 12:
+            if menu.type(5) != "radiobutton":
                 self.skipTest("No alternate monospace font")
             if grid.event_info("<<ContextMenu>>"):
                 with patch.object(menu, "tk_popup") as popup:
@@ -344,6 +455,43 @@ class TkTest(unittest.TestCase):
             self.assertIn("#b9ca4a", colors)
 
     @unittest.skipIf(UNMAPPED, "requires a visible desktop for native Tk key events")
+    @unittest.skipIf(UNMAPPED, "requires a mapped surface")
+    def test_scale_menu_with_shell(self):
+        with session() as (window, grid, child):
+            wait(window, grid, lambda: grid.terminal.text().strip())
+            menu = grid.popup.widget
+
+            def item(label):
+                grid.popup.prepare()
+                return next(i for i in range(menu.index("end") + 1)
+                            if menu.type(i) == "command" and menu.entrycget(i, "label").startswith(label))
+
+            def enabled(label):
+                return menu.entrycget(item(label), "state") == "normal"
+
+            def choose(label):
+                menu.invoke(item(label))
+
+            self.assertTrue(menu.entrycget(item("Increase Font (10)"), "accelerator"))
+            self.assertFalse(enabled("Reset Font"))
+            self.assertFalse(enabled("Reset Layout"))
+            for _ in range(3):
+                choose("Increase Font")
+            choose("Increase Layout")
+            self.assertEqual(grid.scales, (1.05, 11.5))
+            self.assertTrue(enabled("Increase Layout Scale (105%)"))
+            self.assertTrue(enabled("Reset Font"))
+            cols, rows = grid.terminal.size
+            expected = str(cols * 100 + rows) if WINDOWS else f"{rows} {cols}"
+            query = b"[Console]::WindowWidth*100+[Console]::WindowHeight\r" if WINDOWS else b"stty size\r"
+            grid.on_input(query)
+            wait(window, grid, lambda: expected in grid.terminal.text().splitlines())
+            choose("Reset Layout")
+            self.assertEqual(grid.scales, (1.0, 11.5))
+            choose("Reset Font")
+            self.assertEqual(grid.scales, (1.0, 10.0))
+            self.assertIsNone(child.poll())
+
     def test_reentrant_release(self):
         from unittest.mock import patch
         from pyrolyze_tty.controller import Chord, Config, HostAction
