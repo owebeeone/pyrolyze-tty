@@ -37,32 +37,38 @@ class ShellTest(unittest.TestCase):
     def test_reentrant_child_resize(self):
         from pyrolyze_tty.controller import Config
         app = QApplication.instance() or QApplication([])
-        with Terminal(cols=40, rows=12) as terminal:
-            grid = TerminalWidget(terminal)
-            attempts, notifications = [], []
-            grid.size_changed.connect(lambda *size: notifications.append(size))
+        for order in ("write_first", "write_last", "obsolete_failure"):
+            with self.subTest(order=order), Terminal(cols=40, rows=12) as terminal:
+                grid = TerminalWidget(terminal)
+                attempts, notifications, writes = [], [], []
+                grid.size_changed.connect(lambda *size: notifications.append(size))
 
-            def resize(cols, rows):
-                attempts.append((cols, rows))
-                if len(attempts) == 1:
-                    # Return to the original size while the outer request is
-                    # still on the stack, then fail that obsolete request.
-                    grid.configure_controller(Config())
-                    raise OSError("superseded")
+                def resize(cols, rows):
+                    attempts.append((cols, rows))
+                    if len(attempts) == 1:
+                        if order == "write_first":
+                            writes.append((cols, rows))
+                        grid.configure_controller(Config())
+                        if order == "obsolete_failure":
+                            raise OSError("superseded")
+                        if order == "write_first":
+                            return
+                    writes.append((cols, rows))
 
-            grid.on_resize = resize
-            try:
-                grid.configure_controller(Config(font_scale=15))
-                self.assertEqual(len(attempts), 2)
-                self.assertEqual(attempts[-1], (40, 12))
-                self.assertEqual(notifications, [(40, 12)])
-                self.assertEqual(grid._child_size, terminal.size)
-                self.assertIsNone(grid.resize_error)
-                grid.apply_size()
-                self.assertEqual(len(attempts), 2)
-            finally:
-                grid.detach()
-                grid.close()
+                grid.on_resize = resize
+                try:
+                    grid.configure_controller(Config(font_scale=15))
+                    self.assertEqual(len(attempts), 2)
+                    self.assertEqual(attempts[-1], (40, 12))
+                    self.assertEqual(notifications, [(40, 12)])
+                    self.assertEqual(writes[-1], terminal.size)
+                    self.assertEqual(grid._child_size, terminal.size)
+                    self.assertIsNone(grid.resize_error)
+                    grid.apply_size()
+                    self.assertEqual(len(attempts), 2)
+                finally:
+                    grid.detach()
+                    grid.close()
 
     def test_scale_geometry_and_handoff(self):
         from unittest.mock import patch
@@ -148,7 +154,7 @@ class ShellTest(unittest.TestCase):
 
     def test_scale_pixel_refresh_and_resize_failure(self):
         from unittest.mock import patch
-        from pyrolyze_tty.controller import Config
+        from pyrolyze_tty.controller import Action, Command, Config, Result
         app = QApplication.instance() or QApplication([])
         with Terminal(cols=30, rows=8) as terminal:
             grid = TerminalWidget(terminal)
@@ -185,6 +191,20 @@ class ShellTest(unittest.TestCase):
                 self.assertIsNone(grid.resize_error)
                 grid._user_input(b"x")
                 self.assertEqual(sent, [b"x"])
+
+                handle = grid.bind_controller("scale", lambda _: None)
+                grid.on_resize = fail
+                config = Config(theme="light", font_scale=12)
+                self.assertIs(handle.configure(config), Result.UNAVAILABLE)
+                self.assertIs(handle.configure(config), Result.UNAVAILABLE)
+                self.assertTrue(grid.resize_error)
+                self.assertIs(handle.execute(Command(Action.FAMILY, grid._family)), Result.UNAVAILABLE)
+                grid._user_input(b"blocked")
+                self.assertEqual(sent, [b"x"])
+                grid.on_resize = lambda *size: resized.append(size)
+                grid.apply_size()
+                self.assertIsNone(grid.resize_error)
+                self.assertEqual(resized[-1], terminal.size)
             finally:
                 grid.detach()
                 grid.close()

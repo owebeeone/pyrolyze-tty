@@ -116,7 +116,7 @@ class TkTest(unittest.TestCase):
 
     def test_scale_pixel_refresh_and_resize_failure(self):
         from unittest.mock import patch
-        from pyrolyze_tty.controller import Config
+        from pyrolyze_tty.controller import Action, Command, Config, Result
         with Terminal(cols=42, rows=10) as terminal, view(terminal) as (window, grid):
             window.update()
             sent, resized = [], []
@@ -153,6 +153,20 @@ class TkTest(unittest.TestCase):
             self.assertFalse(grid.canvas.find_withtag("failure"))
             grid._user_input(b"x")
             self.assertEqual(sent, [b"x"])
+
+            handle = grid.bind_controller("scale", lambda _: None)
+            grid.on_resize = fail
+            config = Config(theme="light", font_scale=12)
+            self.assertIs(handle.configure(config), Result.UNAVAILABLE)
+            self.assertIs(handle.configure(config), Result.UNAVAILABLE)
+            self.assertTrue(grid.resize_error)
+            self.assertIs(handle.execute(Command(Action.FAMILY, grid._family)), Result.UNAVAILABLE)
+            grid._user_input(b"blocked")
+            self.assertEqual(sent, [b"x"])
+            grid.on_resize = lambda *size: resized.append(size)
+            grid.apply_size()
+            self.assertIsNone(grid.resize_error)
+            self.assertEqual(resized[-1], terminal.size)
 
     @unittest.skipUnless(sys.platform == "darwin", "Aqua tracking loop")
     def test_tracking_resize(self):

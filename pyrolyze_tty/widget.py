@@ -353,9 +353,8 @@ class TerminalWidget(Grid):
     def grid_resized(self, cols, rows):
         # A Python exception in a Qt signal handler does not propagate back.
         # Run the fallible child call first, then notify existing observers.
-        serial = self._resize_serial
         super().grid_resized(cols, rows)
-        if self._attached and self._resize_serial == serial:
+        if self._attached and self.terminal.size == (cols, rows):
             self.size_changed.emit(cols, rows)
 
     def detach(self):

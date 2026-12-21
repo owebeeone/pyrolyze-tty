@@ -87,8 +87,7 @@ class Viewport(Input):
     """Mixin for a widget with a terminal, cell metrics and refresh()."""
 
     padding = PADDING
-    _resize_serial = 0
-    _notifying_size = None
+    _notifying_size = False
     _attached = True  # Also used by the render-only view.
     _selection_anchor = None
     extent = None
@@ -157,29 +156,39 @@ class Viewport(Input):
         if changed:
             self._mutate(self.terminal.resize, cols, rows, *pixels)
             self._pixel_size = pixels
-        # A synchronous child callback may itself trigger another scale
-        # change. Compare with the in-flight target, even for a return to the
-        # last successful counts, and let only the newest attempt commit.
-        target = self._notifying_size or getattr(self, "_child_size", current)
-        if counts != target or (self.resize_error and not self._notifying_size):
-            self._resize_serial += 1
-            serial = self._resize_serial
-            self._notifying_size = counts
-            try:
-                notify(cols, rows)
-            except Exception:
-                if self._attached and serial == self._resize_serial:
-                    self.resize_error = "Terminal resize failed. Input suspended."
-                    self.retire_input()
-            else:
-                if self._attached and serial == self._resize_serial:
+        if self._notifying_size:
+            return changed
+        if counts == getattr(self, "_child_size", current) and not self.resize_error:
+            return changed
+
+        # A synchronous host may change scale before writing the requested
+        # size. Only the outermost caller writes, then checks Ghostty again.
+        self._notifying_size = True
+        try:
+            # Bound feedback from a host that never settles on one grid.
+            for _ in range(16):
+                try:
+                    notify(*counts)
+                except Exception:
+                    succeeded = False
+                else:
+                    succeeded = True
+                if not self._attached:
+                    return True
+                latest = self.terminal.size
+                if latest != counts:
+                    counts = latest
+                    continue
+                if succeeded:
                     self._child_size = counts
                     self.resize_error = None
-            finally:
-                if serial == self._resize_serial:
-                    self._notifying_size = None
-            return True
-        return changed
+                    return True
+                break
+            self.resize_error = "Terminal resize failed. Input suspended."
+            self.retire_input()
+        finally:
+            self._notifying_size = False
+        return True
 
     @_view_change
     def feed(self, data: bytes):

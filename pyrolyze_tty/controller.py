@@ -221,7 +221,7 @@ class Handle:
         if not _validate(config) or (not self._callback and config.host_action_ids):
             return Result.INVALID
         if config == self.config:
-            return Result.APPLIED
+            return Result.UNAVAILABLE if self.grid.resize_error else Result.APPLIED
         state = self.grid._scale_state.bases(config)
         family = config.family if config.family != self.config.family else None
         try:
@@ -243,7 +243,11 @@ class Handle:
         if self.grid is None or self.config is not config:
             return Result.STALE
         if config.theme is not None and config.theme != old.theme:
-            return self.execute(Command(Action.THEME, config.theme))
+            result = self.execute(Command(Action.THEME, config.theme))
+            if result is not Result.APPLIED:
+                return result
+            if self.grid is None or self.config is not config:
+                return Result.STALE
         return Result.UNAVAILABLE if self.grid.resize_error else Result.APPLIED
 
     def request(self, target, source):
@@ -284,8 +288,6 @@ class Handle:
                 return Result.UNAVAILABLE
             prepared = grid._prepare_change(state, None)
             grid._commit_change(state, None, prepared)
-            if grid.resize_error:
-                return Result.UNAVAILABLE
         elif action == Action.COPY:
             if not grid.can_copy:
                 return Result.UNAVAILABLE
@@ -306,7 +308,11 @@ class Handle:
                 grid.set_theme(arg)
         elif action == Action.RESIZE_MODE:
             grid.resize_mode = arg
-        return Result.APPLIED if self.grid is grid else Result.STALE
+        if self.grid is not grid:
+            return Result.STALE
+        if grid.resize_error and (action == Action.FAMILY or action in _SCALE_ACTIONS):
+            return Result.UNAVAILABLE
+        return Result.APPLIED
 
     def close(self):
         if self.grid is not None:
@@ -355,7 +361,8 @@ class Controlled:
             return ""
         names = ((SUPER, "Cmd" if sys.platform == "darwin" else "Super"),
                  (CTRL, "Ctrl"), (ALT, "Alt"), (SHIFT, "Shift"))
-        for chord, target in self._handle.keymap.items():
+        # Prefer the host's explicit shortcut over a still-active default.
+        for chord, target in (*self._handle.config.mappings, *self._handle.keymap.items()):
             if target == command:
                 return "+".join([name for bit, name in names if chord.mods & bit] + [chord.key])
         return ""

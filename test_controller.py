@@ -84,6 +84,15 @@ class ControllerTest(unittest.TestCase):
         self.assertEqual(b.scales, (1, 10))
         self.assertEqual(a.scales, (1.2, 9))
 
+    def test_reset_accelerator_prefers_explicit_mapping(self):
+        pane = self.pane
+        command = Command(Action.FONT_RESET)
+        initial = pane.accelerator(command)
+        pane.configure_controller(Config(mappings=((Chord("F8", CTRL | SHIFT), command),)))
+        self.assertEqual(pane.accelerator(command), "Ctrl+Shift+F8")
+        pane.configure_controller(Config())
+        self.assertEqual(pane.accelerator(command), initial)
+
     def test_scale_bounds_mappings_and_atomic_validation(self):
         pane = self.pane
         events = []
