@@ -283,8 +283,15 @@ transport modules for the nonblocking PTY and Windows helper examples.
 
 ## Build and test
 
+Run the release build from the repository root with Python and `uvx`.
+It uses uv 0.14.0 to build a PAX source distribution and a wheel from that
+archive. It checks every tar header before copying both files into `dist/`.
+Use `--out-dir` to stage the pair separately. Older frontends such as uv
+0.10.2 can fail while unpacking the PAX archive. The script does not upload
+anything.
+
 ```sh
-uv build
+python tools/build_release.py
 python -m unittest -v test_search
 # Tk extra, with a display
 python -m unittest -v test_tk

@@ -1,5 +1,5 @@
 [build-system]
-requires = ["uv_build>=0.10.2,<0.11"]
+requires = ["uv_build>=0.14.0,<0.15"]
 build-backend = "uv_build"
 
 [project]
@@ -29,7 +29,7 @@ pyrolyze-tty-render = "pyrolyze_tty.render:main"
 
 [tool.uv.build-backend]
 module-root = ""
-source-include = ["examples/**", "test_*.py", "demo.py", "app.py", "probe.py", "requirements.txt", "preview.png", "padding.png"]
+source-include = ["tools/build_release.py", "examples/**", "test_*.py", "demo.py", "app.py", "probe.py", "requirements.txt", "preview.png", "padding.png"]
 
 [project.entry-points."gryth.plugins"]
 terminal = "pyrolyze_tty.gryth_plugin:plugin"
