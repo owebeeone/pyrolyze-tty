@@ -49,6 +49,15 @@ class GrythTest(unittest.TestCase):
             def ready(s):
                 return s.grid is not None and s.terminal.text().strip()
 
+            def open_navigation():
+                bar = next(v for v in desk.host.views.values() if v.kind == "bar")
+                button = bar.controls["menu"]
+                button.invoke() if backend == "tk" else button.click()
+                until(lambda: desk.host.overlay_width() == desk.sidebar_width)
+                rail = next(v for v in desk.host.views.values() if v.kind == "rail")
+                self.assertNotIn("pyrolyze.tty.terminal", rail.items)
+                return rail
+
             def check_edges(grid):
                 self.assertEqual(grid.padding, 0)
                 scale, font = grid.scales
@@ -89,8 +98,8 @@ class GrythTest(unittest.TestCase):
             self.assertEqual(b.grid.scales, (1, 10))
             self.assertEqual(a.grid.theme.background, "#ffffff")
             a.grid.request(Command(Action.FONT_INCREASE))
-            desk.settings()
-            until(lambda: len(desk.sessions) == 3)
+            open_navigation().invoke("settings")
+            until(lambda: len(desk.sessions) == 3 and desk.host.overlay_width() == 0)
             desk.update_appearance(theme="dark", zoom=1.2, font_scale=12)
             desk.reveal(second)
             until(lambda: a.grid.scales == (1.2, 10.5) and b.grid.scales == (1.2, 12))
@@ -148,10 +157,10 @@ class GrythTest(unittest.TestCase):
             self.assertIs(b.port.child, old)
             a.grid.request(Command(Action.FONT_RESET))
             self.assertEqual(a.grid.scales, b.grid.scales)
-            self.assertTrue(desk.dispatch("pyrolyze.tty.new"))
+            open_navigation().invoke("command-pyrolyze.tty.new")
             third = max(desk.sessions)
             c = shell(third)
-            until(lambda: ready(c))
+            until(lambda: ready(c) and desk.host.overlay_width() == 0)
             self.assertEqual(c.grid.scales, (1.2, 12))
             self.assertIsNot(c.port.child, old)
             b.grid.request(Command(Action.FONT_DECREASE))

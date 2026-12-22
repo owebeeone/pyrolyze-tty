@@ -45,6 +45,12 @@ Try changing directories in one shell, then float and redock the tab.
 Closing it ends only that session. Typing `exit` leaves the output visible
 until you close the tab. The demo keeps the layout in memory.
 
+Click **☰ Terminals** in the title area to slide the original Gryth navigation
+over the shells. It includes tab actions, Settings, **New Terminal**, and the
+window list. Click the title button again or **Close menu** to slide it closed.
+Choosing an action also closes the panel. The Qt and Tk versions use the same
+navigation and follow the animation speed in Settings.
+
 **Settings** supplies the initial light appearance, 100% layout and font
 scale 10. Terminals follow the palette's light or dark scheme. The Light
 and Dark commands in a terminal popup change the whole desk. Font family,
