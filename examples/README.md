@@ -26,25 +26,27 @@ a [popup adapter](../pyrolyze_tty/tk_popup.py) for native radio entries.
 
 ## Multiple live shells in Gryth
 
-The plugin uses theme colors and shared scrollbars, and this demo uses the
-navigation overlay. These APIs are missing from pyrolyze-gryth 0.1.0 on PyPI.
-Use the workspace versions of pyrolyze-gryth (`f2b1fa8`), pyrolyze (`4009100`)
-and the matching Qt 6 (`70dff14`) or Tk (`593224b`) provider. From the
-pyrolyze-tty checkout with those sibling repositories, choose a backend.
+Choose one backend in a virtual environment with Python 3.12 or newer.
+The Gryth extra installs the host, widget and desktop provider from PyPI.
+
+For Qt 6, run
 
 ```sh
-uv pip install --reinstall-package pyrolyze ../pyrolyze ../pyrolyze-qt6 ../pyrolyze-gryth '.[gryth-qt]'
+python -m pip install "pyrolyze-tty[gryth-qt]==0.1.1"
 pyrolyze-tty-gryth --backend qt6
+```
 
-uv pip install --reinstall-package pyrolyze ../pyrolyze ../pyrolyze-tk ../pyrolyze-gryth '.[gryth-tk]'
+For Tk, use a Python build with Tcl/Tk and run
+
+```sh
+python -m pip install "pyrolyze-tty[gryth-tk]==0.1.1"
 pyrolyze-tty-gryth --backend tk
 ```
 
 The [example launcher](gryth_terminals.py) accepts the same arguments.
 Qt 6 and the transactional runtime are the defaults. To try Direct Mode,
-set `PYROLYZE_RUNTIME_MODE=direct` before launching either backend. Use the
-workspace core as shown above. The published PyRolyze 0.1.5 package lacks
-the Direct Mode fixes for mounting content and moving tabs between windows.
+set `PYROLYZE_RUNTIME_MODE=direct` before launching either backend.
+PyRolyze 0.1.6 includes the placement fixes for moving tabs between windows.
 
 The desk starts with two equal panes. Choose **New Terminal** for another
 shell. Each tab owns a local process, terminal buffer and GRIP context.

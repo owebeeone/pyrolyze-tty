@@ -1,14 +1,14 @@
-# PyRolyze TTY 0.1.0
+# PyRolyze TTY 0.1.1
 
-Embed a Ghostty-backed terminal in a PyRolyze Tk or Qt 6 application, or
-register the terminal tool through the `gryth.plugins` entry point. The
-launchers demonstrate embedding and local shell I/O.
+PyRolyze TTY provides an embeddable terminal widget for Tk and Qt 6 and
+a Gryth plugin. The included launchers demonstrate embedding and local shell I/O.
 
-- Search multiple terms in live output and retained history. Navigate
-  highlights across panes and inspect links before opening them.
-- Install the widget with `pip install "pyrolyze-tty[qt]==0.1.0"` or
-  `pip install "pyrolyze-tty[tk]==0.1.0"` on Python 3.12 or newer.
-- The Gryth plugin needs the newer workspace host for theme colors, shared
-  scrollbars and focus handling. The published pyrolyze-gryth 0.1.0 alone
-  cannot run it. See the [example setup](https://github.com/owebeeone/pyrolyze-tty/blob/v0.1.0/examples/README.md#multiple-live-shells-in-gryth)
-  for the tested workspace revisions and the optional two-pane demo.
+This patch corrects the minimum versions for PyRolyze (0.1.6), Gryth (0.1.1)
+and the Qt 6 and Tk providers (0.1.5). The Gryth demos now install from PyPI
+with support for theme colors, shared scrollbars and the navigation overlay.
+
+- For a widget, install `pyrolyze-tty[qt]` or `pyrolyze-tty[tk]`.
+- For the [two-pane demo](https://github.com/owebeeone/pyrolyze-tty/blob/v0.1.1/examples/README.md#multiple-live-shells-in-gryth),
+  install `pyrolyze-tty[gryth-qt]` or `pyrolyze-tty[gryth-tk]` on Python 3.12 or newer.
+- Use **Ctrl+Shift+F** (**Command-F** on macOS) to search. Enter moves to
+  the next match and Shift+Enter moves to the previous one.

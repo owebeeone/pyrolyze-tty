@@ -31,9 +31,9 @@ Compare the [runnable Tk and Qt examples](examples/README.md) and follow each wi
 For a desktop with multiple live shells, see the
 [Gryth terminal plugin](examples/README.md#multiple-live-shells-in-gryth).
 The demo opens two independent terminals, supports more tabs and follows Gryth Settings.
-The plugin requires the Gryth workspace APIs for theme colors and shared
-scrollbars. PyPI's pyrolyze-gryth 0.1.0 lacks these APIs. See the example
-instructions for compatible revisions before installing the Gryth extras.
+Install `pyrolyze-tty[gryth-qt]` or `pyrolyze-tty[gryth-tk]` for the demo.
+Each extra includes Gryth 0.1.1 or newer for theme colors and shared
+scrollbars, plus the matching desktop provider for the navigation overlay.
 
 ## Find text and inspect links
 
@@ -64,14 +64,14 @@ Existing Qt installations should now request the Qt extra. Tk needs a
 Python build with Tcl/Tk and a display. Run `python -m tkinter` to check
 that your interpreter can open a window. Tk on Linux uses X11 or XWayland.
 
-From the member root, create a virtual environment with `uv venv --python 3.12`
+Create a virtual environment with `uv venv --python 3.12`
 and run one of the following commands.
 
 | Install | Command | Default UI |
 |---|---|---|
-| Tk only | `uv pip install '.[tk]'` | Tk, no PySide6 dependency |
-| Qt only | `uv pip install '.[qt]'` | Qt 6, no PyRolyze Tk dependency |
-| Both | `uv pip install '.[qt,tk]'` | Qt 6 |
+| Tk only | `uv pip install 'pyrolyze-tty[tk]'` | Tk, no PySide6 dependency |
+| Qt only | `uv pip install 'pyrolyze-tty[qt]'` | Qt 6, no PyRolyze Tk dependency |
+| Both | `uv pip install 'pyrolyze-tty[qt,tk]'` | Qt 6 |
 
 To try the demo on macOS or Linux run `.venv/bin/pyrolyze-tty`. On Windows use
 `.venv\Scripts\pyrolyze-tty.exe`. With both installed, choose a frontend
@@ -79,7 +79,7 @@ explicitly using `--backend tk` or `--backend qt`. Each process loads
 only its selected toolkit.
 
 For a built wheel, use the same extras, for example
-`uv pip install 'dist/pyrolyze_tty-0.1.0-py3-none-any.whl[tk]'`.
+`uv pip install 'dist/pyrolyze_tty-0.1.1-py3-none-any.whl[tk]'`.
 After installation, `python -m pyrolyze_tty` also opens the shell.
 Commands run as the current user in the launch directory. The demo disables user startup files when starting zsh.
 

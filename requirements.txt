@@ -1,5 +1,5 @@
 libghostty-py==0.3.3
 PySide6-Essentials==6.12.1
-pyrolyze==0.1.5
-pyrolyze-qt6==0.1.4
+pyrolyze==0.1.6
+pyrolyze-qt6==0.1.5
 pywinpty==3.1.2; sys_platform == "win32"
