@@ -1,7 +1,13 @@
 # pyrolyze-tty
 
-One Python distribution provides a Ghostty terminal with a PyRolyze Tk
-or Qt 6 frontend and an interactive local shell. The pinned libghostty-py wheel bundles
+**PyRolyze TTY is an embeddable terminal widget and a Gryth plugin.**
+Use the [Tk widget](#embed-tk) or [Qt 6 widget](#embed-qt) in your PyRolyze
+application, or register the [terminal plugin](examples/README.md#multiple-live-shells-in-gryth)
+in a Gryth desktop. Your application owns the terminal session and transport.
+
+The included launchers are demos of embedding, search and local shell I/O.
+This package is not a standalone terminal product. The shell choices below
+apply to the demos. The pinned libghostty-py wheel bundles
 libghostty-vt 1.1.0 and provides the CFFI bindings used to read cells.
 
 | Platform | Transport | Default shell | Alternative |
@@ -9,7 +15,7 @@ libghostty-vt 1.1.0 and provides the CFFI bindings used to read cells.
 | macOS, Linux, WSL | POSIX PTY | zsh if installed, otherwise sh | `--shell sh` |
 | Native Windows x64 | ConPTY via pywinpty | Windows PowerShell without profiles | `--shell cmd` |
 
-The Windows adapter is loaded only on Windows. Running the app inside
+The Windows adapter is loaded only on Windows. Running a demo inside
 WSL uses the Linux path and requires WSLg or another display for a window.
 The Windows demo runs ConPTY in a helper per session. Exiting releases
 the native handles, and the helper clears inherited Ctrl-C suppression
@@ -24,7 +30,10 @@ Compare the [runnable Tk and Qt examples](examples/README.md) and follow each wi
 
 For a desktop with multiple live shells, see the
 [Gryth terminal plugin](examples/README.md#multiple-live-shells-in-gryth).
-It opens two independent terminals, supports more tabs and follows Gryth Settings.
+The demo opens two independent terminals, supports more tabs and follows Gryth Settings.
+The plugin requires the Gryth workspace APIs for theme colors and shared
+scrollbars. PyPI's pyrolyze-gryth 0.1.0 lacks these APIs. See the example
+instructions for compatible revisions before installing the Gryth extras.
 
 ## Find text and inspect links
 
@@ -64,7 +73,7 @@ and run one of the following commands.
 | Qt only | `uv pip install '.[qt]'` | Qt 6, no PyRolyze Tk dependency |
 | Both | `uv pip install '.[qt,tk]'` | Qt 6 |
 
-On macOS or Linux run `.venv/bin/pyrolyze-tty`. On Windows use
+To try the demo on macOS or Linux run `.venv/bin/pyrolyze-tty`. On Windows use
 `.venv\Scripts\pyrolyze-tty.exe`. With both installed, choose a frontend
 explicitly using `--backend tk` or `--backend qt`. Each process loads
 only its selected toolkit.

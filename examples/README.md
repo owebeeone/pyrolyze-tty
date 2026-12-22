@@ -1,4 +1,8 @@
-# PyRolyze terminal examples
+# Embedding PyRolyze TTY
+
+These demos show how to host the PyRolyze TTY widget in Tk or Qt 6 and
+how to register it as a Gryth plugin. The launchers start local shells
+so you can try input, selection, search and resizing in a working host.
 
 Follow the [installation instructions](../README.md#install-and-run) and activate
 the virtual environment. From the repository root, run either example.
@@ -16,20 +20,23 @@ Right-click one terminal and choose another font. The other window keeps
 its own settings. Drag a corner to compare the default 30 ms pause with
 updates every 40 or 100 ms. Type `exit` to end each local shell.
 
-Both examples use the same components as the installed app. PyRolyze
+Both examples use the same components as the installed demo. PyRolyze
 mounts each surface and its menu. Qt exposes actions directly. Tk uses
 a [popup adapter](../pyrolyze_tty/tk_popup.py) for native radio entries.
 
 ## Multiple live shells in Gryth
 
-Install the Gryth frontend you want in the same environment as the terminal
-package. From this repository in the workspace, use either pair of commands.
+The plugin uses theme colors and shared scrollbars, and this demo uses the
+navigation overlay. These APIs are missing from pyrolyze-gryth 0.1.0 on PyPI.
+Use the workspace versions of pyrolyze-gryth (`f2b1fa8`), pyrolyze (`4009100`)
+and the matching Qt 6 (`70dff14`) or Tk (`593224b`) provider. From the
+pyrolyze-tty checkout with those sibling repositories, choose a backend.
 
 ```sh
-uv pip install --reinstall-package pyrolyze ../pyrolyze ../pyrolyze-gryth '.[gryth-qt]'
+uv pip install --reinstall-package pyrolyze ../pyrolyze ../pyrolyze-qt6 ../pyrolyze-gryth '.[gryth-qt]'
 pyrolyze-tty-gryth --backend qt6
 
-uv pip install --reinstall-package pyrolyze ../pyrolyze ../pyrolyze-gryth '.[gryth-tk]'
+uv pip install --reinstall-package pyrolyze ../pyrolyze ../pyrolyze-tk ../pyrolyze-gryth '.[gryth-tk]'
 pyrolyze-tty-gryth --backend tk
 ```
 

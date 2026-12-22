@@ -5,7 +5,7 @@ build-backend = "uv_build"
 [project]
 name = "pyrolyze-tty"
 version = "0.1.0"
-description = "Ghostty-backed Tk and Qt 6 terminal widgets and PyRolyze local shell demo"
+description = "Embeddable Ghostty-backed terminal widgets for PyRolyze Tk and Qt 6, with a Gryth plugin and example launchers"
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
