@@ -1,6 +1,7 @@
 #@pyrolyze
 """Gryth view dispatcher. Import only the active frontend."""
 from grip_pyrolyze import use_grip
+from gryth_pyrolyze import TAB
 from gryth_pyrolyze.scrollbar import Scrollbar
 from pyrolyze.api import ComponentRef, app_context_override, pyrolyze, use_effect
 from pyrolyze.unified.context_keys import UNIFIED_THEME
@@ -81,7 +82,8 @@ def configure(shell, config, palette, background):
 
 
 @pyrolyze
-def terminal_tab(tab):
+def terminal_tab():
+    tab = use_grip(TAB)
     shell = use_grip(tab.keys.key(SESSION))
     palette = use_grip(tab.keys.PALETTE)
     colors = use_grip(tab.keys.THEME_COLORS)
