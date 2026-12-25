@@ -105,8 +105,9 @@ class GrythTest(unittest.TestCase):
             until(lambda: a.grid.scales == (1.2, 10.5) and b.grid.scales == (1.2, 12))
             until(lambda: b.grid.theme.background == "#17191e")
             check_edges(b.grid)
-            until(lambda: any("zoom+" in v.controls for v in desk.host.views.values()))
-            panel = next(v for v in desk.host.views.values() if "zoom+" in v.controls)
+            zoom = "zoom-slider" if getattr(desk.host.module.Surface, "supports_slider", False) else "zoom+"
+            until(lambda: any(zoom in v.controls for v in desk.host.views.values()))
+            panel = next(v for v in desk.host.views.values() if zoom in v.controls)
             settings = panel.scroll
             control = b.grid.scrollbar.control
             if backend == "tk":

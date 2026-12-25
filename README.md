@@ -32,8 +32,9 @@ For a desktop with multiple live shells, see the
 [Gryth terminal plugin](examples/README.md#multiple-live-shells-in-gryth).
 The demo opens two independent terminals, supports more tabs and follows Gryth Settings.
 Install `pyrolyze-tty[gryth-qt]` or `pyrolyze-tty[gryth-tk]` for the demo.
-Each extra includes Gryth 0.1.1 or newer for theme colors and shared
-scrollbars, plus the matching desktop provider for the navigation overlay.
+The extras include the matching desktop provider for the navigation overlay.
+When running this example from source, also install the matching Gryth checkout
+in editable mode for the current navigation API.
 
 ## Find text and inspect links
 
