@@ -168,7 +168,8 @@ def desktop(backend):
     from gryth_pyrolyze.components import settings_plugin
     from pyrolyze.magic_tabs import PaneGroup
 
-    desk = Desktop(backend=backend, layout=PaneGroup(("main", "side"), weights=(1, 1)))
+    desk = Desktop(backend=backend)
+    desk.configure_layout(PaneGroup(("main", "side"), weights=(1, 1)))
     desk.configure_navigation(Navigation(
         "Terminals", menu_only=True, overlay=True, hidden_tools=(TOOL,)))
     try:
