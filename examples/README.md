@@ -32,21 +32,22 @@ The Gryth extra installs the host, widget and desktop provider from PyPI.
 For Qt 6, run
 
 ```sh
-python -m pip install "pyrolyze-tty[gryth-qt]==0.1.1"
+python -m pip install "pyrolyze-tty[gryth-qt]==0.1.2"
 pyrolyze-tty-gryth --backend qt6
 ```
 
 For Tk, use a Python build with Tcl/Tk and run
 
 ```sh
-python -m pip install "pyrolyze-tty[gryth-tk]==0.1.1"
+python -m pip install "pyrolyze-tty[gryth-tk]==0.1.2"
 pyrolyze-tty-gryth --backend tk
 ```
 
 The [example launcher](gryth_terminals.py) accepts the same arguments.
 Qt 6 and the transactional runtime are the defaults. To try Direct Mode,
 set `PYROLYZE_RUNTIME_MODE=direct` before launching either backend.
-PyRolyze 0.1.6 includes the placement fixes for moving tabs between windows.
+The launcher uses PyRolyze Gryth 0.1.4 or later to configure the two-pane layout
+and navigation overlay.
 
 The desk starts with two equal panes. Choose **New Terminal** for another
 shell. Each tab owns a local process, terminal buffer and GRIP context.

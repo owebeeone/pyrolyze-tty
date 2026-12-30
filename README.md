@@ -33,8 +33,8 @@ For a desktop with multiple live shells, see the
 The demo opens two independent terminals, supports more tabs and follows Gryth Settings.
 Install `pyrolyze-tty[gryth-qt]` or `pyrolyze-tty[gryth-tk]` for the demo.
 The extras include the matching desktop provider for the navigation overlay.
-When running this example from source, also install the matching Gryth checkout
-in editable mode for the current navigation API.
+The demo requires PyRolyze Gryth 0.1.4 or later. From the source directory,
+install the demo with `python -m pip install '.[gryth-qt]'` or `python -m pip install '.[gryth-tk]'`.
 
 ## Find text and inspect links
 
@@ -80,7 +80,7 @@ explicitly using `--backend tk` or `--backend qt`. Each process loads
 only its selected toolkit.
 
 For a built wheel, use the same extras, for example
-`uv pip install 'dist/pyrolyze_tty-0.1.1-py3-none-any.whl[tk]'`.
+`uv pip install 'dist/pyrolyze_tty-0.1.2-py3-none-any.whl[tk]'`.
 After installation, `python -m pyrolyze_tty` also opens the shell.
 Commands run as the current user in the launch directory. The demo disables user startup files when starting zsh.
 

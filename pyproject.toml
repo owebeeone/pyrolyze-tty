@@ -11,7 +11,7 @@ requires-python = ">=3.12"
 dependencies = [
     "libghostty-py==0.3.3",
     "pywinpty==3.1.2; sys_platform == 'win32'",
-    "pyrolyze>=0.1.7,<0.2",
+    "pyrolyze>=0.1.6,<0.2",
 ]
 
 [project.optional-dependencies]
@@ -19,8 +19,8 @@ grip = ["grip-pyrolyze>=0.1.2,<0.2"]
 gryth = ["pyrolyze-gryth>=0.1.4,<0.2"]
 gryth-qt = ["pyrolyze-gryth[qt6]>=0.1.4,<0.2"]
 gryth-tk = ["pyrolyze-gryth[tk]>=0.1.4,<0.2"]
-qt = ["PySide6>=6.8,<7", "pyrolyze-qt6>=0.1.8,<0.2"]
-tk = ["pyrolyze-tk>=0.1.6,<0.2"]
+qt = ["PySide6>=6.8,<7", "pyrolyze-qt6>=0.1.5,<0.2"]
+tk = ["pyrolyze-tk>=0.1.5,<0.2"]
 
 [project.scripts]
 pyrolyze-tty-gryth = "pyrolyze_tty.gryth_plugin:main"
