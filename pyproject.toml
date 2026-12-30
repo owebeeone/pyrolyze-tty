@@ -4,7 +4,7 @@ build-backend = "uv_build"
 
 [project]
 name = "pyrolyze-tty"
-version = "0.1.1"
+version = "0.1.2"
 description = "Embeddable Ghostty-backed terminal widgets for PyRolyze Tk and Qt 6, with a Gryth plugin and example launchers"
 readme = "README.md"
 requires-python = ">=3.12"
@@ -16,9 +16,9 @@ dependencies = [
 
 [project.optional-dependencies]
 grip = ["grip-pyrolyze>=0.1.2,<0.2"]
-gryth = ["pyrolyze-gryth>=0.1.1,<0.2"]
-gryth-qt = ["pyrolyze-gryth[qt6]>=0.1.1,<0.2"]
-gryth-tk = ["pyrolyze-gryth[tk]>=0.1.1,<0.2"]
+gryth = ["pyrolyze-gryth>=0.1.4,<0.2"]
+gryth-qt = ["pyrolyze-gryth[qt6]>=0.1.4,<0.2"]
+gryth-tk = ["pyrolyze-gryth[tk]>=0.1.4,<0.2"]
 qt = ["PySide6>=6.8,<7", "pyrolyze-qt6>=0.1.5,<0.2"]
 tk = ["pyrolyze-tk>=0.1.5,<0.2"]
 
